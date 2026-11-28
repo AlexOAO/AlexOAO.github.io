@@ -1,0 +1,1845 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ASCII Osaka at Night | Alex Li (李翔緯)</title>
+  <meta name="description" content="Osaka at night drawn entirely with coloured ASCII characters: a full moon, Osaka Castle with white walls, jade roofs and gold shachihoko above its moat, Tsutenkaku with its lit band and weather light, and the Dotonbori canal packed with neon, a giant crab sign, a running-man billboard, takoyaki stalls and red lanterns, all mirrored in the water. Tap the castle for a sakura storm, the canal for a cruise boat, the signs for a neon show, Tsutenkaku to change the weather light, the sky for fireworks. Vanilla JS on a single canvas.">
+  <meta name="theme-color" content="#060818">
+  <link rel="icon" type="image/svg+xml" href="/assets/images/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Inter:wght@400;600;800&display=swap">
+  <style>
+    :root {
+      --bg: #0b1120;
+      --sky: #060818;
+      --text: #fff1e6;
+      --muted: #d6c2b0;
+      --accent: #fb923c;
+      --mono: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    }
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: var(--sky);
+      color: var(--text);
+      font-family: Inter, "Noto Sans TC", system-ui, sans-serif;
+    }
+    canvas {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100vh;
+      height: 100svh;
+      display: block;
+      touch-action: none; /* taps start the shows, drags move the parallax and ripple the canal */
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      cursor: pointer;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px; height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+    .back {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      z-index: 2;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(251, 146, 60, 0.45);
+      background: rgba(70, 30, 20, 0.4);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      backdrop-filter: blur(4px);
+      transition: background 0.2s, border-color 0.2s;
+    }
+    .back:hover, .back:focus-visible {
+      background: rgba(251, 146, 60, 0.26);
+      border-color: var(--accent);
+      outline: none;
+    }
+    .hud, .hint {
+      position: fixed;
+      z-index: 1;
+      bottom: 12px;
+      color: var(--muted);
+      opacity: 0.8;
+      font: 11px/1.4 var(--mono);
+      white-space: pre;
+      pointer-events: none;
+      max-width: calc(100% - 24px);
+      overflow: hidden;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    }
+    .hud { left: 12px; }
+    .hint {
+      right: 12px;
+      font-family: Inter, "Noto Sans TC", system-ui, sans-serif;
+    }
+    @media (max-width: 640px) {
+      .hud, .hint { font-size: 10px; }
+      .hint { bottom: 30px; } /* stack above the HUD on narrow screens */
+    }
+  </style>
+</head>
+<body>
+  <h1 class="sr-only">ASCII Osaka at Night</h1>
+  <a class="back" href="./">← ASCII</a>
+  <canvas id="c" role="img" aria-label="Animated night view of Osaka drawn with coloured ASCII characters: a full moon, Osaka Castle with white walls, green roofs and gold shachihoko on its stone base above the moat, Tsutenkaku tower with a lit band and a weather light, and the Dotonbori canal lined with neon signs, a giant crab sign, a running-man billboard, takoyaki stalls and red paper lanterns, with long reflections in the water, then the title Osaka at Night; tapping the castle blows a sakura storm, tapping the canal sends a cruise boat, tapping a sign starts a neon show, tapping Tsutenkaku changes its weather light and tapping the sky launches fireworks"></canvas>
+  <div class="hud" id="hud" aria-hidden="true"></div>
+  <div class="hint" id="hint"></div>
+
+<script src="ascii-audio.js"></script>
+<script>
+(() => {
+  'use strict';
+
+  // ---------- Timeline (seconds of scene time, one 24 s loop) ----------
+  const T = {
+    MOON: 0.3, FAR: 0.9, CITY: 1.8,
+    CASTLE: 3.4, CASTLE_DUR: 3.2,      // stone base, five tiers, then the gold shachihoko
+    TSU: 6.6, TSU_DUR: 2.6,            // Tsutenkaku, legs -> spire
+    NEON: 9.2, NEON_DUR: 2.2,          // Dotonbori signs strike one after another
+    STALL: 10.8, BAND: 12.0,           // takoyaki stalls and lanterns; the tower band and weather light
+    REFL: 13.2,                        // reflections stretch to full strength
+    TITLE: 15.0,                       // "OSAKA", then " AT NIGHT"
+    HOLD: 17.8, FADE: 21.0, FADE_DUR: 2.4, END: 24.0
+  };
+  const PHASES = [[0, 'sky'], [T.FAR, 'skyline'], [T.CITY, 'dotonbori'], [T.CASTLE, 'castle'], [T.TSU, 'tsutenkaku'],
+    [T.NEON, 'neon'], [T.STALL, 'yatai'], [T.REFL, 'reflections'], [T.TITLE, 'title'], [T.HOLD, 'hold'], [T.FADE, 'fade']];
+  const TITLE_A = 'OSAKA', TITLE_B = ' AT NIGHT';
+  const TA_STEP = 0.14, TB_START = T.TITLE + 1.3, TB_STEP = 0.11;
+
+  const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const T_START = reduced ? 18.5 : 0;   // reduced motion: open (and stay) on the finished night view
+  const RES = 0.45;                     // seconds a cell spends as scrambled glyphs before it resolves
+  const SHOW = 3.2;                     // seconds of a tapped neon show
+  const SAKURA = 2.6;                   // seconds the castle keeps shedding petals after a tap
+  const MONO = 'Menlo, Consolas, "DejaVu Sans Mono", monospace';
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  // Stateless integer hash -> [0, 1).
+  function hash2(a, b) {
+    let h = Math.imul(a ^ Math.imul(b, 0x9E3779B1), 0x85EBCA6B);
+    h ^= h >>> 13; h = Math.imul(h, 0xC2B2AE35); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const smooth = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+  // Smooth 2D value noise from the hash lattice.
+  function vnoise(x, y) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    let fx = x - xi, fy = y - yi;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+    return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
+  }
+
+  // ---------- Characters & colours ----------
+  const CH = [];
+  const ci = s => { let i = CH.indexOf(s); if (i < 0) { CH.push(s); i = CH.length - 1; } return i; };
+  const C_SP = ci(' '); // occluder: hides what is behind, never drawn
+  const C_SL = ci('/'), C_BS = ci('\\'), C_X = ci('X'), C_BAR = ci('|'), C_HASH = ci('#'), C_EQ = ci('='),
+        C_US = ci('_'), C_DASH = ci('-'), C_DOT = ci('.'), C_STAR = ci('*'), C_PLUS = ci('+'), C_o = ci('o'),
+        C_COLON = ci(':'), C_LB = ci('['), C_RB = ci(']'), C_CARET = ci('^'), C_AT = ci('@'), C_TILDE = ci('~'),
+        C_i = ci('i'), C_LP = ci('('), C_RP = ci(')'), C_Q = ci("'"), C_O = ci('O'), C_PCT = ci('%'),
+        C_AMP = ci('&'), C_COMMA = ci(','), C_BQ = ci('`');
+  const SCR = [...'01#$%&*+=?@<>/\\:;'].map(ci);   // scrambled glyphs a cell shows before it resolves
+  const STAR_G = [C_DOT, C_DOT, C_Q, C_PLUS, C_DOT, C_STAR];
+  const PETAL_G = [C_STAR, C_Q, C_COMMA, C_DOT, C_BQ, C_STAR];
+  const letter = s => ci(s);
+
+  const LEVELS = 16;
+  const PAL = [];
+  const pal = (r, g, b) => { PAL.push([r, g, b]); return PAL.length - 1; };
+  const hsl = (h, s, l) => {
+    const a = s * Math.min(l, 1 - l), f = n => { const k = (n + h / 30) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+    return [f(0) * 255, f(8) * 255, f(4) * 255];
+  };
+  const P_WHITE = pal(255, 255, 255), P_SCR = pal(120, 255, 210), P_STAR = pal(196, 208, 255);
+  const P_MOON = pal(255, 236, 184), P_MOON_D = pal(196, 170, 130);
+  const P_FAR = pal(74, 86, 146), P_FAR_LIT = pal(255, 190, 120), P_RED = pal(255, 48, 56);
+  // Castle: floodlit stone, white plaster, verdigris roofs, gold ornaments, dark top storey.
+  const P_STONE = pal(150, 140, 132), P_STONE_L = pal(214, 196, 168);
+  const P_WALL = pal(236, 240, 236), P_WALL_D = pal(170, 180, 190), P_CWIN = pal(64, 86, 96);
+  const P_ROOF = pal(78, 190, 160), P_ROOF_E = pal(160, 240, 210), P_GOLD = pal(255, 204, 84), P_CDARK = pal(60, 64, 88);
+  const P_PINE = pal(40, 116, 84), P_SAKU = pal(255, 132, 186), P_SAKU_W = pal(255, 222, 236), P_TRUNK = pal(120, 84, 70);
+  // Tsutenkaku: lit steel, warm deck windows, the band colours and the weather light.
+  const P_TS = pal(150, 168, 210), P_TS_E = pal(214, 226, 255), P_TS_OFF = pal(90, 96, 130), P_TS_WIN = pal(255, 226, 170);
+  const WX = [pal(240, 248, 255), pal(255, 150, 54), pal(70, 150, 255)];            // clear, cloudy, rain
+  const BAND = [[pal(255, 214, 110), pal(255, 246, 220), pal(255, 186, 80)],          // clear: gold and white
+                [pal(255, 120, 50), pal(255, 70, 60), pal(255, 176, 90)],            // cloudy: orange and red
+                [pal(60, 140, 255), pal(110, 220, 255), pal(150, 120, 255)]];        // rain: blue and cyan
+  const P_RAIN = pal(150, 200, 255), P_CLOUD = pal(170, 160, 170);
+  // Dotonbori
+  const P_BLD = pal(92, 98, 160), P_WOFF = pal(64, 70, 120);
+  const P_WIN = [pal(255, 200, 110), pal(255, 232, 186), pal(150, 205, 255), pal(255, 170, 90)];
+  const NEON = [pal(255, 70, 170), pal(80, 255, 140), pal(70, 228, 255), pal(255, 224, 70), pal(255, 140, 50), pal(180, 110, 255), pal(255, 66, 86)];
+  const P_CRAB = pal(255, 74, 44), P_CRAB_L = pal(255, 150, 80);
+  const P_RUN_BG = pal(40, 104, 232), P_RUN_FIG = pal(255, 244, 228), P_BULB = pal(255, 216, 120), P_BULB_OFF = pal(130, 110, 90);
+  const P_AWN_R = pal(255, 64, 64), P_AWN_W = pal(255, 236, 228), P_TAKO = pal(255, 158, 64), P_WOOD = pal(170, 120, 84), P_STEAM = pal(200, 210, 230);
+  const P_CHO = pal(255, 78, 52), P_CHO_W = pal(255, 226, 190), P_WIRE = pal(110, 96, 110);
+  const P_WATER = pal(64, 92, 176), P_RIP = pal(170, 214, 255), P_STEEL = pal(120, 130, 180);
+  const P_BOAT = pal(210, 220, 245), P_BOAT_L = pal(255, 200, 110);
+  const P_PASS = [pal(255, 220, 190), pal(255, 180, 200), pal(200, 220, 255), pal(255, 240, 160)];
+  const P_ROCKET = pal(255, 225, 170);
+  const RB = [];
+  for (let k = 0; k < 12; k++) RB.push(pal(...hsl(k * 30, 1, 0.62)));
+
+  // Colour strings cached per (palette entry, brightness level).
+  const NCOLOR = PAL.length * LEVELS;
+  const COLSTR = new Array(NCOLOR);
+  PAL.forEach(([r, g, b], p) => {
+    for (let l = 0; l < LEVELS; l++) {
+      // Top levels overshoot 1 and wash toward white, so lit characters read as glowing.
+      const m = 0.18 + 1.12 * l / (LEVELS - 1), w = Math.max(0, m - 1) * 170;
+      const lift = v => Math.min(255, v * m + w) | 0;
+      COLSTR[p * LEVELS + l] = `rgb(${lift(r)},${lift(g)},${lift(b)})`;
+    }
+  });
+
+  // ---------- Canvas, grid, layout ----------
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const hudEl = document.getElementById('hud');
+  const hintEl = document.getElementById('hint');
+
+  let W = 0, H = 0, fs = 10, cw = 6, ch = 11, cols = 0, rows = 0, hr = 0, yH = 0;
+  let cellFont = '', bgGrad = null;
+  let stampA, cchar, ccol, ckind, clb, touched, order, nT = 0, stamp = 0;
+  const counts = new Uint32Array(NCOLOR);
+  let needResize = true, dirty = true;
+  // Landmark geometry (cells)
+  let kcC = 0, cTop = 0, cGround = 0, mT = 0, mB = 0, cz1 = 0, cHw = null;     // castle, moat, castle zone
+  let shachi = [];                                                          // gold ornament cells (layer 1)
+  let kcTs = 0, tsTop = 0, tsLegHw = 0, tsHw = null, tsTipRow = 0;           // Tsutenkaku
+  let moonX = 0, moonY = 0, moonR = 0;
+  // Sprites: every static cell of the scene, with its build time and colour group.
+  let nS = 0, sC, sR, sCh, sP, sB, sT0, sL, sG, sY, sX, sF, sA;
+  let nSolid = 0;
+  let stars = [];
+  let signs = [];        // { on, show, echo, c0, c1, r0, r1, type }
+  let stalls = [];       // { c0, c1, r0, t0, puff }
+  let lanterns = [];     // { c, r, p, t0 }
+
+  const G_STATIC = 0, G_WIN = 1, G_CASTLE = 2, G_SHACHI = 3, G_TSU = 4, G_TSBAND = 5, G_WX = 6, G_NEON = 7,
+        G_CRAB = 8, G_RUN = 9, G_STRIP = 10, G_BEACON = 11, G_SAKU = 12, G_TAKO = 13;
+  const F_HALO = 1, F_EDGE = 2, F_DECK = 4, F_ANT = 8, F_GOLD = 16;
+
+  function resize() {
+    needResize = false;
+    W = canvas.clientWidth || innerWidth;
+    H = canvas.clientHeight || innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    fs = clamp(Math.round(Math.min(W, H) / 90), 7, 13);
+    cellFont = `${fs}px ${MONO}`;
+    ctx.font = cellFont;
+    cw = ctx.measureText('M').width || fs * 0.6;
+    ch = Math.round(fs * 1.15);
+    cols = Math.ceil(W / cw);
+    rows = Math.ceil(H / ch);
+    hr = Math.round(H * 0.64 / ch);
+    yH = hr * ch;
+    const n = cols * rows;
+    stampA = new Uint32Array(n);
+    cchar = new Uint8Array(n); ccol = new Uint16Array(n); ckind = new Uint8Array(n); clb = new Float32Array(n);
+    touched = new Int32Array(n); order = new Int32Array(n); stamp = 0;
+
+    bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+    bgGrad.addColorStop(0, '#04061a');
+    bgGrad.addColorStop(0.42, '#0a0c2c');
+    bgGrad.addColorStop(0.6, '#231635');    // warm neon glow over Minami
+    bgGrad.addColorStop(0.65, '#0a0b24');
+    bgGrad.addColorStop(1, '#04040e');
+
+    makeHalos();
+    buildScene();
+    boats = []; petals.n = 0; wxp.n = 0;
+    dirty = true;
+  }
+
+  // Boundary character from how far the edge moves sideways per row going up.
+  function edgeChar(delta, s) {
+    const a = Math.abs(delta);
+    if (a > 1.9) return C_US;
+    if (s === 0 || a < 0.35) return C_BAR;
+    return s * delta > 0 ? C_SL : C_BS;
+  }
+
+  // ---------- Scene construction ----------
+  let A = null;
+  function add(L, col, row, chr, p, b, t0, g, y, x, f, an) {
+    if (col < -4 || col >= cols + 4 || row < 0 || row >= rows) return;
+    A.c.push(col); A.r.push(row); A.ch.push(chr); A.p.push(p); A.b.push(b); A.t0.push(t0);
+    A.l.push(L); A.g.push(g || 0); A.y.push(y || 0); A.x.push(x || 0); A.f.push(f || 0); A.a.push(an || 0);
+  }
+
+  function buildScene() {
+    A = { c: [], r: [], ch: [], p: [], b: [], t0: [], l: [], g: [], y: [], x: [], f: [], a: [] };
+    const wide = W / H > 1.2;
+    moonX = W * (wide ? 0.58 : 0.5); moonY = H * (wide ? 0.13 : 0.1); moonR = Math.max(ch * 2.4, Math.min(W, H) * 0.05);
+    signs = []; stalls = []; lanterns = [];
+
+    buildMoon();
+    buildFar();
+    buildCastle();
+    buildTsutenkaku();
+    buildDotonbori();
+    buildShore();
+
+    nS = A.c.length;
+    sC = Int16Array.from(A.c); sR = Int16Array.from(A.r); sCh = Uint8Array.from(A.ch); sP = Uint16Array.from(A.p);
+    sB = Float32Array.from(A.b); sT0 = Float32Array.from(A.t0); sL = Uint8Array.from(A.l); sG = Uint8Array.from(A.g);
+    sY = Float32Array.from(A.y); sX = Int16Array.from(A.x); sF = Uint8Array.from(A.f); sA = Uint8Array.from(A.a);
+    nSolid = 0;
+    for (let i = 0; i < nS; i++) if (sCh[i] !== C_SP && !sA[i] && sC[i] >= 0 && sC[i] < cols) nSolid++;
+    A = null;
+
+    // Stars only in open sky, clear of the moon.
+    const r2 = mulberry32(7);
+    stars = [];
+    const ns = Math.round(cols * hr * 0.011);
+    for (let i = 0; i < ns; i++) {
+      const c = (r2() * cols) | 0, r = (r2() * (hr * 0.5)) | 0;
+      if (Math.hypot((c + 0.5) * cw - moonX, (r + 0.5) * ch - moonY) < moonR * 1.7) continue;
+      stars.push({ c, r, g: STAR_G[(r2() * STAR_G.length) | 0], ph: r2() * 6.283, sp: 0.5 + r2() * 1.8, b: 0.3 + 0.5 * r2() });
+    }
+  }
+
+  // Full moon: '@' disc with a few soft maria.
+  function buildMoon() {
+    const c0 = Math.floor((moonX - moonR) / cw) - 1, c1 = Math.ceil((moonX + moonR) / cw) + 1;
+    const r0 = Math.floor((moonY - moonR) / ch) - 1, r1 = Math.ceil((moonY + moonR) / ch) + 1;
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const dx = (c + 0.5) * cw - moonX, dy = (r + 0.5) * ch - moonY, d = Math.hypot(dx, dy);
+      if (d > moonR) continue;
+      const q = d / moonR, t0 = T.MOON + q * 0.8 + hash2(c, r) * 0.15;
+      const mare = vnoise(dx / moonR * 2.2 + 3, dy / moonR * 2.2 + 1) > 0.62;
+      if (mare) add(0, c, r, C_o, P_MOON_D, 0.6, t0, G_STATIC);
+      else add(0, c, r, q > 0.86 ? C_o : C_AT, P_MOON, 0.74 + 0.2 * (1 - q), t0, G_STATIC);
+    }
+  }
+
+  // Distant Umeda skyline: hazy dotted blocks with a few red beacons.
+  function buildFar() {
+    const r = mulberry32(55);
+    let c = 0;
+    while (c < cols) {
+      const w = 3 + ((r() * 6) | 0), xf = c / cols;
+      let h = (0.08 + 0.2 * r()) * yH;
+      if (xf > 0.36 && xf < 0.7) h *= 1.35;
+      const top = hr - 1 - Math.max(2, Math.round(h / ch));
+      for (let x = c; x < Math.min(cols, c + w); x++) {
+        const t0 = T.FAR + xf * 1.3 + hash2(x, 3) * 0.2;
+        for (let y = top; y < hr; y++) {
+          if (y === top) { add(0, x, y, x === c || x === c + w - 1 ? C_DOT : C_COLON, P_FAR, 0.34, t0, G_STATIC); continue; }
+          const hh = hash2(x * 5, y);
+          if (hh < 0.05) add(0, x, y, C_DOT, P_FAR_LIT, 0.55, t0 + 1, G_STATIC);
+          else add(0, x, y, hh < 0.22 ? C_DOT : hh < 0.3 ? C_COLON : C_SP, P_FAR, 0.24, t0, G_STATIC);
+        }
+      }
+      if (h > 0.24 * yH && c + (w >> 1) < cols) add(0, c + (w >> 1), top - 1, C_DOT, P_RED, 0.8, T.FAR + 1.5, G_BEACON, 0, 0, F_HALO);
+      c += w + (r() < 0.3 ? 1 : 0);
+    }
+  }
+
+  // Osaka Castle: battered stone base over the moat, five tapering storeys with jade roofs,
+  // gables, a dark top storey with gold reliefs, and the gold shachihoko on the ridge.
+  function buildCastle() {
+    const wide = W / H > 1.2;
+    kcC = Math.round(cols * (wide ? 0.19 : 0.23));
+    const parkRows = 2, moatRows = Math.max(2, Math.round(yH * 0.04 / ch));
+    mB = hr - parkRows - 1; mT = mB - moatRows + 1;
+    cGround = mT - 1;                                  // lowest row of the stone base
+    const hC = yH * (wide ? 0.5 : 0.42);
+    const nC = Math.max(16, Math.round(hC / ch));
+    const nB = Math.max(3, Math.round(nC * 0.22)), nK = nC - nB - 2;
+    const WT = [1.3, 1.05, 0.95, 0.85, 0.85];
+    const tr = WT.map(w => Math.max(2, Math.round(nK * w / 5)));
+    tr[0] += nK - tr.reduce((s, v) => s + v, 0);
+    const wK = hC * (wide ? 0.5 : 0.56);
+    const FW = [1, 0.83, 0.68, 0.55, 0.44];
+    const hw = FW.map(f => Math.max(2, Math.round(wK / 2 / cw * f)));
+    for (let i = 1; i < 5; i++) if (hw[i] >= hw[i - 1]) hw[i] = hw[i - 1] - 1;
+    const ext = Math.max(1, Math.round(hw[0] * 0.15));
+    cHw = new Int16Array(rows);
+    const yOf = r => (cGround - r) / nC;
+    const A1 = (d, r, chr, p, b, t0, f, g) => {
+      add(1, kcC + d, r, chr, p, b, t0, g == null ? G_CASTLE : g, yOf(r), 0, f);
+      if (Math.abs(d) > cHw[r]) cHw[r] = Math.abs(d);
+    };
+
+    // Stone base (ishigaki): wider at the foot, floodlit from below.
+    const bTop = hw[0] + 1, bBot = hw[0] + 1 + Math.max(2, Math.round(nB * 0.6));
+    let prev = bBot + 1;
+    for (let k = 0; k < nB; k++) {
+      const u = k / Math.max(1, nB - 1), r = cGround - k, e = Math.round(bTop + (bBot - bTop) * (1 - u) * (1 - u));   // fan-shaped batter
+      const t0 = T.CASTLE + k / nB * 0.9;
+      const edge = e < prev ? null : C_BAR;
+      prev = e;
+      for (let d = -e; d <= e; d++) {
+        const tj = t0 + hash2(d + 300, r) * 0.12;
+        if (Math.abs(d) === e) { A1(d, r, edge || (d < 0 ? C_SL : C_BS), P_STONE_L, 0.62, tj, F_EDGE); continue; }
+        if (k === nB - 1) { A1(d, r, C_EQ, P_STONE_L, 0.55, tj, 0); continue; }
+        const brick = ((kcC + d + (k & 1) * 2) & 3) === 0;
+        A1(d, r, brick ? C_BAR : C_US, hash2(d, r) < 0.25 ? P_STONE_L : P_STONE, 0.32 + 0.22 * (1 - k / nB), tj, 0);
+      }
+    }
+    // Storeys.
+    let r = cGround - nB;
+    const row0 = r, gables = [];
+    for (let i = 0; i < 5; i++) {
+      const roofRows = tr[i] >= 4 ? 2 : 1, wallRows = tr[i] - roofRows;
+      const top = i === 4;
+      for (let w = 0; w < wallRows; w++, r--) {
+        const t0 = T.CASTLE + 1.0 + (row0 - r) / nK * 1.9;
+        const winRow = w === wallRows - 1 || (wallRows >= 3 && w === 1);
+        for (let d = -hw[i]; d <= hw[i]; d++) {
+          const tj = t0 + hash2(d + 50, r) * 0.08, ad = Math.abs(d);
+          if (ad === hw[i]) { A1(d, r, C_BAR, top ? P_GOLD : P_WALL, 0.8, tj, F_EDGE | (top ? F_GOLD : 0)); continue; }
+          if (top) {
+            const gold = (d + hw[i]) % 3 === 1 && winRow;
+            A1(d, r, gold ? (w & 1 ? C_STAR : C_PCT) : C_DOT, gold ? P_GOLD : P_CDARK, gold ? 0.85 : 0.4, tj, gold ? F_GOLD : 0);
+            continue;
+          }
+          if (winRow && (d + hw[i]) % 3 === 1 && ad < hw[i] - 1) { A1(d, r, C_HASH, P_CWIN, 0.55, tj, 0); continue; }
+          A1(d, r, (d + r) & 1 ? C_COLON : C_DOT, P_WALL, 0.5 + 0.12 * (1 - w / wallRows), tj, 0);
+        }
+      }
+      // Roof: optional upper slope row, then the eave with upturned tips.
+      const nxt = i < 4 ? hw[i + 1] : Math.max(1, hw[4] - 2);
+      if (roofRows === 2) {
+        const u = Math.round((nxt + hw[i] + ext) / 2), t0 = T.CASTLE + 1.0 + (row0 - r) / nK * 1.9;
+        // Eave first (row r), the slope above it (row r - 1).
+        const e = hw[i] + ext;
+        for (let d = -e; d <= e; d++) {
+          const ad = Math.abs(d), tj = t0 + hash2(d + 90, r) * 0.08;
+          A1(d, r, ad === e ? C_TILDE : C_EQ, ad >= e - 1 ? P_ROOF_E : P_ROOF, ad >= e - 1 ? 0.85 : 0.7, tj, F_EDGE);
+        }
+        for (let d = -u; d <= u; d++) {
+          const ad = Math.abs(d), tj = t0 + 0.05 + hash2(d + 91, r - 1) * 0.08;
+          A1(d, r - 1, ad === u ? (d < 0 ? C_SL : C_BS) : C_EQ, ad === u ? P_ROOF_E : P_ROOF, ad === u ? 0.85 : 0.58, tj, ad === u ? F_EDGE : 0);
+        }
+        r -= 2;
+      } else {
+        const e = hw[i] + ext, t0 = T.CASTLE + 1.0 + (row0 - r) / nK * 1.9;
+        for (let d = -e; d <= e; d++) {
+          const ad = Math.abs(d), tj = t0 + hash2(d + 90, r) * 0.08;
+          A1(d, r, ad === e ? C_TILDE : ad === e - 1 ? (d < 0 ? C_SL : C_BS) : C_EQ, ad >= e - 1 ? P_ROOF_E : P_ROOF, ad >= e - 1 ? 0.85 : 0.7, tj, F_EDGE);
+        }
+        r -= 1;
+      }
+      // Gables on the roof just finished: two chidori triangles on storeys 0 and 2, a curved kara gable on 1 and 3.
+      const gr = r, gt = T.CASTLE + 1.0 + (row0 - gr) / nK * 1.9;
+      if (i < 4) gables.push([i, gr, gt]);
+    }
+    // Gables sit in front of the storey above, so they go in after all the walls.
+    for (const [i, gr, gt] of gables) {
+      {
+        const gx = (i === 0 || i === 2) && hw[i] >= 5 ? [-Math.round(hw[i] * 0.55), Math.round(hw[i] * 0.55)] : [0];
+        for (const x of gx) {
+          if (Math.abs(x) + 1 > hw[i] + ext - 1) continue;
+          const kara = gx.length === 1;
+          A1(x - 1, gr, kara ? C_LP : C_SL, P_ROOF_E, 0.85, gt, F_EDGE);
+          A1(x, gr, kara ? C_CARET : C_DOT, P_GOLD, 0.9, gt, F_GOLD);
+          A1(x + 1, gr, kara ? C_RP : C_BS, P_ROOF_E, 0.85, gt, F_EDGE);
+        }
+      }
+    }
+    // Ridge with the two shachihoko, tails curling up.
+    const rw = Math.max(1, hw[4] - 1), ridge = r, ts = T.CASTLE + T.CASTLE_DUR - 0.3;
+    for (let d = -rw + 1; d <= rw - 1; d++) A1(d, ridge, C_EQ, P_ROOF_E, 0.8, ts - 0.25 + hash2(d, 7) * 0.1, F_EDGE);
+    shachi = [];
+    for (const s of [-1, 1]) {
+      A1(s * rw, ridge, C_AMP, P_GOLD, 1, ts, F_HALO | F_GOLD, G_SHACHI);
+      A1(s * rw, ridge - 1, s < 0 ? C_LP : C_RP, P_GOLD, 1, ts + 0.1, F_HALO | F_GOLD, G_SHACHI);
+      shachi.push([kcC + s * rw, ridge], [kcC + s * rw, ridge - 1]);
+    }
+    cTop = ridge - 1;
+
+    // Castle park in front of the moat: sakura crowns, pines, lamps; the zone ends right of the base.
+    cz1 = kcC + bBot + 3;
+    const rp = mulberry32(31);
+    for (let c = -2; c <= cz1; c++) {
+      const t0 = T.CASTLE - 0.6 + (c + 2) / (cz1 + 3) * 0.8;
+      add(1, c, hr - 1, (c & 1) ? C_DOT : C_US, P_PINE, 0.3, t0, G_STATIC);
+      add(1, c, hr - 2, C_SP, 0, 0, t0, G_STATIC);
+    }
+    for (let c = 1; c < cz1 - 1;) {
+      const kind = rp();
+      const t0 = T.CASTLE - 0.4 + c / cz1 * 0.8;
+      if (kind < 0.6) {      // sakura tree: 3-wide crown and a trunk
+        for (let d = -1; d <= 1; d++) add(1, c + d, hr - 2, d === 0 ? C_AT : C_PCT, d === 0 ? P_SAKU_W : P_SAKU, 0.62, t0, G_SAKU, 0, c + d, 0);
+        add(1, c, hr - 1, C_BAR, P_TRUNK, 0.45, t0, G_STATIC);
+        c += 4 + ((rp() * 2) | 0);
+      } else if (kind < 0.85) {
+        add(1, c, hr - 2, C_CARET, P_PINE, 0.6, t0, G_STATIC);
+        add(1, c, hr - 1, C_BAR, P_PINE, 0.5, t0, G_STATIC);
+        c += 3;
+      } else {
+        add(1, c, hr - 1, C_i, P_CHO_W, 0.85, t0 + 0.6, G_STATIC, 0, 0, F_HALO);
+        c += 3;
+      }
+    }
+  }
+
+  // Tsutenkaku: four-legged arched base, platform, octagonal shaft with its lit band,
+  // the observation deck, a crown, the weather-light dome and a short spire.
+  function hwTs(y) {
+    if (y < 0.16) return 0.12 - 0.045 * (y / 0.16);
+    if (y < 0.205) return 0.088;
+    if (y < 0.745) return 0.05 - 0.008 * (y - 0.205) / 0.54;
+    if (y < 0.86) return 0.088;
+    if (y < 0.918) return 0.058;
+    if (y < 0.945) return 0.034;
+    return 0;
+  }
+  const archTs = y => y < 0.115 ? 0.068 * Math.sqrt(1 - (y / 0.115) * (y / 0.115)) : 0;
+  function buildTsutenkaku() {
+    const wide = W / H > 1.2;
+    kcTs = Math.round(cols * (wide ? 0.835 : 0.8));
+    const hT = yH * (wide ? 0.74 : 0.68), k = hT / cw;
+    tsHw = new Int16Array(rows);
+    let tip = hr - 1;
+    tsLegHw = Math.round(hwTs(0) * k);
+    for (let r = hr - 1; r >= 0; r--) {
+      const yB = (yH - (r + 1) * ch) / hT, yT = (yH - r * ch) / hT, yM = (yB + yT) / 2;
+      if (yB >= 1) break;
+      tip = r;
+      const t0 = T.TSU + yM * T.TSU_DUR * 0.97;
+      const A1 = (d, chr, p, b, f, g) => { add(1, kcTs + d, r, chr, p, b, t0 + hash2(d + 40, r) * 0.08, g || G_TSU, yM, 0, f); if (Math.abs(d) > tsHw[r]) tsHw[r] = Math.abs(d); };
+      if (yM >= 0.945) { A1(0, r % 2 ? C_PLUS : C_BAR, P_TS_E, 0.8, F_ANT); continue; }
+      const o = Math.max(1, Math.round(hwTs(yM) * k));
+      if (yM < 0.16) {
+        // Legs with the street arch between them.
+        const oT = hwTs(Math.min(yT, 0.159)) * k, oB = hwTs(yB) * k;
+        const iT = archTs(yT) * k, iB = archTs(yB) * k, il = Math.round(Math.min(iT, iB)), ih = Math.round(Math.max(iT, iB));
+        const gap = Math.max(iT, iB) > 0.5;
+        for (let d = -o; d <= o; d++) {
+          const ad = Math.abs(d);
+          if (ad === o) { A1(d, Math.abs(oT - oB) < 0.35 ? C_BAR : d < 0 ? C_SL : C_BS, P_TS_E, 0.82, F_EDGE); continue; }
+          if (gap && ad >= il && ad <= ih) { A1(d, Math.abs(iT - iB) > 1.9 ? C_US : d < 0 ? C_SL : C_BS, P_TS_E, 0.75, F_EDGE); continue; }
+          if (gap && ad < il) continue;
+          A1(d, (d + r) & 1 ? C_X : C_COLON, P_TS, 0.55, 0);
+        }
+        continue;
+      }
+      if (yM < 0.205) {   // platform on the legs
+        for (let d = -o; d <= o; d++) A1(d, Math.abs(d) === o ? (d < 0 ? C_LB : C_RB) : C_EQ, P_TS_E, 0.75, F_DECK);
+        continue;
+      }
+      if (yM < 0.745) {
+        const ring = Math.abs(yM - 0.215) < 0.012 || Math.abs(yM - 0.735) < 0.012;
+        const band = yM > 0.43 && yM < 0.67;
+        for (let d = -o; d <= o; d++) {
+          const ad = Math.abs(d);
+          if (ad === o) { A1(d, C_BAR, P_TS_E, 0.8, F_EDGE); continue; }
+          if (ring) { A1(d, C_o, P_TS_WIN, 0.9, F_HALO); continue; }
+          if (band) { A1(d, (r & 1) ? C_EQ : C_HASH, P_TS_OFF, 0.5, 0, G_TSBAND); continue; }
+          A1(d, (ad & 1) ? C_COLON : C_BAR, P_TS, 0.5, 0);
+        }
+        continue;
+      }
+      if (yM < 0.86) {    // observation deck with warm windows
+        const deckB = yB < 0.745 + 0.02, deckT = yT > 0.86 - 0.005;
+        for (let d = -o; d <= o; d++) {
+          const ad = Math.abs(d);
+          if (ad === o) { A1(d, deckB ? (d < 0 ? C_BS : C_SL) : (d < 0 ? C_LB : C_RB), P_TS_E, 0.85, F_EDGE); continue; }
+          A1(d, deckB || deckT ? C_EQ : ((d & 1) ? C_HASH : C_COLON), deckB || deckT ? P_TS_E : P_TS_WIN, deckB || deckT ? 0.7 : 0.85, F_DECK);
+        }
+        continue;
+      }
+      if (yM < 0.918) {   // crown
+        for (let d = -o; d <= o; d++) A1(d, Math.abs(d) === o ? (d < 0 ? C_SL : C_BS) : (d & 1 ? C_COLON : C_BAR), P_TS_E, 0.7, F_EDGE);
+        continue;
+      }
+      // Weather-light dome.
+      for (let d = -o; d <= o; d++) A1(d, Math.abs(d) === o ? (d < 0 ? C_LP : C_RP) : d === 0 ? C_O : C_o, WX[0], 0.8, d === 0 ? F_HALO : 0, G_WX);
+    }
+    add(1, kcTs, tip - 1, C_STAR, P_RED, 1, T.TSU + T.TSU_DUR, G_BEACON, 0, 0, F_HALO);
+    tsTop = tip - 1; tsTipRow = tip;
+  }
+
+  // ---------- Dotonbori: buildings, signs, stalls, lanterns ----------
+  const CRAB_A = [
+    ' (\\/)          (\\/) ',
+    '  \\ \\  .----.  / /  ',
+    '   \\_\\/ o  o \\/_/   ',
+    '   __/(______)\\__   ',
+    '  / / /  /\\  \\ \\ \\  '];
+  const CRAB_B = [
+    ' (||)          (||) ',
+    '  \\ \\  .----.  / /  ',
+    '   \\_\\/ o  o \\/_/   ',
+    '   __/(______)\\__   ',
+    '  | | |  ||  | | |  '];
+  const RUN_A = [
+    '.o.o.o.o.o.o.o.',
+    'o:::::::::::::o',
+    '.::::\\:O:/::::.',
+    'o:::::\\|/:::::o',
+    '.::::::|::::::.',
+    'o:::::/:\\:::::o',
+    '.::::/:::\\::::.',
+    'o:::::::::::::o',
+    '.o.o.o.o.o.o.o.'];
+  const RUN_B = RUN_A.slice();
+  RUN_B[5] = 'o::::::|\\:::::o';
+  RUN_B[6] = '.:::::/:::\\:::.';
+  const V_WORDS = ['TAKOYAKI', 'RAMEN', 'KUSHIKATSU', 'OKONOMI', 'SUSHI', 'IZAKAYA', 'KARAOKE', 'UDON', 'GYOZA', 'BAR', 'HOTEL', 'SAKE', 'FUGU', 'YAKINIKU'];
+  const H_WORDS = ['[FUGU]', '[KUSHI]', '[TAKO]', '[BAR]', '[RAMEN]', '[24H]'];
+  const STALL_WORDS = ['TAKOYAKI', 'OKONOMI', 'TAKOYAKI', 'YAKISOBA'];
+
+  // Static block with a window grid; returns its top row.
+  function building(c0, w, top, seed) {
+    const r = mulberry32(seed);
+    const pat = [C_EQ, C_HASH, C_COLON][(r() * 3) | 0], winP = (r() * P_WIN.length) | 0;
+    const c1 = c0 + w - 1, xf = clamp((c0 + w / 2) / cols, 0, 1);
+    for (let x = c0; x <= c1; x++) {
+      const tx = T.CITY + xf * 1.6;
+      for (let y = top; y < hr; y++) {
+        const t0 = tx + (hr - 1 - y) / Math.max(1, hr - top) * 0.6 + hash2(x, y) * 0.1;
+        if (y === top) { add(2, x, y, x === c0 || x === c1 ? C_DOT : C_US, P_BLD, 0.46, t0, G_STATIC); continue; }
+        if (x === c0 || x === c1) { add(2, x, y, C_BAR, P_BLD, 0.4, t0, G_STATIC); continue; }
+        if ((x - c0) % 2 === 1 && (y - top) % 2 === 0 && y < hr - 1) {
+          const hh = hash2(x * 13 + 7, y);
+          add(2, x, y, pat, P_WIN[(winP + (hh < 0.15 ? 1 : 0)) % P_WIN.length], 0.7, t0, G_WIN, 0.4 + hash2(y, x * 3) * 4, hh < 0.55 ? 1 : 0);
+        } else add(2, x, y, C_SP, 0, 0, t0, G_STATIC);
+      }
+    }
+    return top;
+  }
+  function newSign(type, c0, c1, r0, r1, p) { signs.push({ on: T.NEON, show: -99, echo: -99, c0, c1, r0, r1, type, pal: p }); return signs.length - 1; }
+
+  // Two-frame art: identical cells are always drawn; differing cells carry frame 1 or 2.
+  function art(c0, r0, fa, fb, g, k, colour, t0) {
+    for (let y = 0; y < fa.length; y++) for (let x = 0; x < fa[y].length; x++) {
+      const a = fa[y][x], b = fb[y][x];
+      const one = (chr, an) => {
+        const [p, br, f, role] = colour(chr, x, y);
+        add(2, c0 + x, r0 + y, chr === ' ' ? C_SP : letter(chr), p, br, t0 + hash2(x, y) * 0.3, g, role, k, f, an);
+      };
+      if (a === b) one(a, 0);
+      else { one(a, 1); one(b, 2); }
+    }
+  }
+
+  function buildDotonbori() {
+    const wide = W / H > 1.2;
+    const rng = mulberry32(4242);
+    const legL = kcTs - tsLegHw - 2, legR = kcTs + tsLegHw + 2;
+    const z0 = cz1 + 1, z1 = legL - 1;          // main strip between the castle park and Tsutenkaku
+    const facadeLow = hr - 6;                   // signs stay above the stalls and the lantern string
+    const cW = CRAB_A[0].length, rW = RUN_A[0].length;
+    const crabRows = CRAB_A.length, runRows = RUN_A.length;
+    const zoneW = z1 - z0 + 1;
+    const stack = zoneW < cW + rW + 12;
+    const ranges = [];                          // free spans for filler buildings
+    let crabC, crabTop, runC, runTop;
+    if (!stack) {
+      crabC = z0 + Math.max(2, Math.round(zoneW * 0.14));
+      const crabB = crabC - 2, crabW = cW + 4;
+      const ctop = facadeLow - crabRows - 2;
+      building(crabB, crabW, ctop, 11);
+      crabTop = facadeLow - crabRows;
+      runC = z1 - rW - Math.max(3, Math.round(zoneW * 0.1));
+      const runB = runC - 2, runW = rW + 4;
+      const rtop = hr - Math.max(10, Math.round(yH * (wide ? 0.25 : 0.3) / ch));
+      building(runB, runW, rtop, 12);
+      runTop = rtop - runRows - 1;
+      ranges.push([z0, crabB - 1], [crabB + crabW, runB - 1], [runB + runW, z1]);
+      stripOn(crabB + 1, crabB + crabW - 2, ctop + 1);
+    } else {
+      // Narrow screens: one tall building carries the crab low on its face and the runner on its roof.
+      const bw = Math.max(cW, rW) + 2, b0 = z0 + Math.max(1, ((zoneW - bw) / 2) | 0);
+      const top = facadeLow - crabRows - Math.max(4, Math.round(yH * 0.08 / ch));
+      building(b0, bw, top, 13);
+      crabC = b0 + ((bw - cW) >> 1); crabTop = facadeLow - crabRows;
+      runC = b0 + ((bw - rW) >> 1); runTop = top - runRows - 1;
+      ranges.push([z0, b0 - 1], [b0 + bw, z1]);
+      stripOn(b0 + 1, b0 + bw - 2, top + 1);
+    }
+    if (legR < cols) ranges.push([legR + 1, cols + 1]);
+    // Filler buildings with vertical banners and rooftop signs.
+    let vi = 0, hi = 0, seed = 100;
+    for (const [a, b] of ranges) {
+      let c = a;
+      while (c <= b - 3) {
+        let w = Math.min(b - c + 1, Math.max(5, Math.round(cols / (wide ? 26 : 14) * (0.8 + 0.7 * rng()))));
+        if (b - c + 1 - w < 4) w = b - c + 1;
+        const h = (0.14 + 0.2 * rng()) * yH;
+        const top = Math.min(facadeLow - 4, hr - 1 - Math.max(7, Math.round(h / ch)));
+        building(c, w, top, seed++);
+        // Vertical banners on the face.
+        const nb = w >= 10 ? 2 : w >= 4 ? 1 : 0;
+        for (let j = 0; j < nb; j++) {
+          const room = facadeLow - (top + 2) + 1;
+          const words = V_WORDS.filter(s => s.length <= room);
+          if (!words.length) break;
+          const word = words[(vi++ * 5) % words.length];
+          const x = nb === 1 ? c + (w >> 1) : c + 2 + j * (w - 5);
+          const r1 = facadeLow - ((rng() * Math.max(1, room - word.length)) | 0), r0 = r1 - word.length + 1;
+          const p = NEON[(vi * 3 + j) % NEON.length];
+          const k = newSign('v', x - 1, x + 1, r0, r1, p);
+          for (let y = r0 - 1; y <= r1 + 1; y++) add(2, x, y, C_SP, 0, 0, T.CITY + 1.5, G_STATIC);
+          [...word].forEach((s, q) => add(2, x, r0 + q, letter(s), p, 0.95, T.CITY + 1.5, G_NEON, q, k, F_HALO));
+        }
+        // Rooftop bracket sign.
+        const hw2 = H_WORDS[hi % H_WORDS.length];
+        if (rng() < 0.55 && hw2.length <= w) {
+          hi++;
+          const x0 = c + ((w - hw2.length) >> 1), p = NEON[(hi * 2 + 1) % NEON.length];
+          const k = newSign('h', x0, x0 + hw2.length - 1, top - 1, top - 1, p);
+          [...hw2].forEach((s, q) => add(2, x0 + q, top - 1, letter(s), p, 0.95, T.CITY + 1.5, G_NEON, q, k, s === '[' || s === ']' ? 0 : F_HALO));
+        } else if (w >= 6) stripOn(c + 1, c + w - 2, top + 1);
+        c += w + (rng() < 0.3 ? 1 : 0);
+      }
+    }
+    // The crab, mounted on its facade.
+    const kc = newSign('crab', crabC, crabC + cW - 1, crabTop, crabTop + crabRows - 1, P_CRAB);
+    art(crabC, crabTop, CRAB_A, CRAB_B, G_CRAB, kc, (s, x, y) => {
+      if (s === 'o') return [P_WHITE, 1, F_HALO, 0];
+      if (y === 0) return [P_CRAB_L, 0.95, F_HALO, 0];
+      return [P_CRAB, 0.9, s === '_' || s === '.' || s === '-' ? 0 : F_HALO, 0];
+    }, T.CITY + 1.5);
+    // The running-man board on its roof, on two short posts.
+    const kr = newSign('run', runC, runC + rW - 1, runTop, runTop + runRows - 1, P_RUN_BG);
+    let bulb = 0;
+    art(runC, runTop, RUN_A, RUN_B, G_RUN, kr, (s, x, y) => {
+      if (s === 'o' || (s === '.' && (y === 0 || y === runRows - 1 || x === 0 || x === rW - 1))) return [P_BULB, 0.9, s === 'o' ? F_HALO : 0, 10 + bulb++];
+      if (s === ':') return [P_RUN_BG, 0.62, 0, 0];
+      return [P_RUN_FIG, 1, F_HALO, 1];
+    }, T.CITY + 1.5);
+    for (const x of [runC + 3, runC + rW - 4]) add(2, x, runTop + runRows, C_BAR, P_STEEL, 0.4, T.CITY + 1.4, G_STATIC);
+    // Sign strike order jumps around the street; the crab and the runner come last, as the stars of the show.
+    const order2 = signs.map((s, i) => i).filter(i => signs[i].type !== 'crab' && signs[i].type !== 'run');
+    for (let i = order2.length - 1; i > 0; i--) { const j = (rng() * (i + 1)) | 0; [order2[i], order2[j]] = [order2[j], order2[i]]; }
+    order2.push(kc, kr);
+    order2.forEach((k, i) => { signs[k].on = T.NEON + (i / Math.max(1, order2.length - 1)) * T.NEON_DUR + hash2(i, 9) * 0.15; });
+
+    // Takoyaki stalls along the promenade and a string of red chochin above them.
+    const sr = hr - 4;
+    const spans = [[z0 + 1, z1 - 1]];
+    if (legR + 1 < cols - 8) spans.push([legR + 1, cols - 2]);
+    let si = 0;
+    for (const [a, b] of spans) {
+      const span = b - a + 1;
+      const word0 = STALL_WORDS[si % STALL_WORDS.length];
+      const sw = (span < 30 ? 4 : word0.length) + 4;
+      const n = Math.max(span >= sw ? 1 : 0, Math.floor(span / (sw + (wide ? 14 : 6))));
+      for (let j = 0; j < n; j++) {
+        const word = span < 30 ? 'TAKO' : STALL_WORDS[si % STALL_WORDS.length];
+        const w = word.length + 4;
+        const c0 = a + Math.round((span - n * w) * (j + 0.5) / n) + j * w;
+        stall(c0, w, sr, word, T.STALL + si * 0.25);
+        si++;
+      }
+    }
+    const lr = hr - 5, lz = [[z0, z1], [legR + 1, cols]];
+    for (const [a, b] of lz) for (let c = a; c <= b; c++) {
+      const t0 = T.STALL + 0.4 + (c - z0) / Math.max(1, cols - z0) * 1.2;
+      if ((c - z0) % 4 === 2) lanterns.push({ c, r: lr, p: ((c - z0) / 4 | 0) % 3 === 2 ? P_CHO_W : P_CHO, t0, s: 1 });
+      else add(2, c, lr, C_DASH, P_WIRE, 0.3, t0 - 0.2, G_STATIC);
+    }
+  }
+  function stripOn(c0, c1, row) {
+    if (c1 - c0 < 2) return;
+    const k = newSign('strip', c0, c1, row, row, NEON[0]);
+    for (let c = c0; c <= c1; c++) add(2, c, row, C_EQ, NEON[0], 0.85, T.CITY + 1.5, G_STRIP, c, k, 0);
+  }
+  function stall(c0, w, r0, word, t0) {
+    const c1 = c0 + w - 1;
+    stalls.push({ c0, c1, r0, t0, puff: -99 });
+    for (let c = c0; c <= c1; c++) {
+      const d = c - c0, tj = t0 + hash2(c, 77) * 0.2;
+      // Striped awning.
+      add(2, c, r0, d === 0 ? C_SL : d === w - 1 ? C_BS : C_EQ, d === 0 || d === w - 1 ? P_AWN_R : (d & 1 ? P_AWN_R : P_AWN_W), 0.82, tj, G_STATIC);
+      // Noren with the word.
+      const q = d - 2;
+      if (d === 0 || d === w - 1) add(2, c, r0 + 1, C_BAR, P_WOOD, 0.5, tj, G_STATIC);
+      else if (q >= 0 && q < word.length) add(2, c, r0 + 1, letter(word[q]), P_AWN_W, 0.78, tj, G_STATIC);
+      else add(2, c, r0 + 1, C_SP, 0, 0, tj, G_STATIC);
+      // Griddle of takoyaki.
+      if (d === 0 || d === w - 1) add(2, c, r0 + 2, C_BAR, P_WOOD, 0.5, tj, G_STATIC);
+      else if (d % 2 === 0) add(2, c, r0 + 2, C_o, P_TAKO, 0.8, tj, G_TAKO, 0, c, F_HALO);
+      else add(2, c, r0 + 2, C_SP, 0, 0, tj, G_STATIC);
+      // Counter.
+      add(2, c, r0 + 3, d === 0 ? C_LB : d === w - 1 ? C_RB : C_US, P_WOOD, 0.55, tj, G_STATIC);
+    }
+    lanterns.push({ c: c0 - 1, r: r0 + 1, p: P_CHO, t0: t0 + 0.4 }, { c: c1 + 1, r: r0 + 1, p: P_CHO, t0: t0 + 0.5 });
+  }
+
+  // Canal embankment.
+  function buildShore() {
+    for (let c = -2; c < cols + 2; c++) {
+      const t0 = T.CITY - 0.4 + c / cols * 1.2;
+      add(2, c, hr, c % 2 ? C_EQ : C_DASH, P_STEEL, 0.36, t0, G_STATIC);
+    }
+  }
+
+  // ---------- Cell buffer ----------
+  function put(c, chr, p, b, kind) {
+    if (stampA[c] !== stamp) { stampA[c] = stamp; touched[nT++] = c; }
+    let l = (b * 15.99) | 0;
+    if (l < 0) l = 0; else if (l > 15) l = 15;
+    cchar[c] = chr; ccol[c] = p * LEVELS + l; ckind[c] = kind; clb[c] = b > 1 ? 1 : b;
+  }
+  function putCR(col, row, chr, p, b, kind) {
+    if (col < 0 || row < 0 || col >= cols || row >= rows) return;
+    put(row * cols + col, chr, p, b, kind);
+  }
+  function putXY(x, y, chr, p, b, kind) {
+    if (x < 0 || y < 0) return;
+    const col = (x / cw) | 0, row = (y / ch) | 0;
+    if (col >= cols || row >= rows) return;
+    put(row * cols + col, chr, p, b, kind);
+  }
+
+  // ---------- Scene state ----------
+  const LINGER = 24;   // extra seconds the finished city stays up (one 24 s music loop)
+  let linger = 0;
+  let t = T_START, skyT = 0, frameNo = 0, letters = 0, built = 0, resolving = 0;
+  let sakT = -99;                                  // castle sakura storm
+  let tsMode = 0, tsPrev = 0, tsSwitch = -99;      // Tsutenkaku weather light: 0 clear, 1 cloudy, 2 rain
+  let lantT = -99;                                 // lanterns swinging after a stall tap
+  const SH = [0, 0, 0];                            // per-layer parallax shift in cells: far, landmarks, Dotonbori
+
+  function signOn(k) {
+    const s = signs[k], a = t - s.on;
+    if (a < -0.7) return 0;
+    if (a < 0) return reduced ? 0 : (hash2(k, (skyT * 14) | 0) < 0.45 + 0.5 * (1 + a / 0.7) * 0.6 ? 1 : 0);
+    const e = skyT - s.echo;
+    if (!reduced && e >= 0 && e < 0.36) return ((e * 22) | 0) & 1 ? 1 : 0.25;   // the wave from a tapped sign
+    if (!reduced && hash2(k + 50, (skyT * 7) | 0) < 0.01) return 0.3;          // the odd buzz-flicker
+    return 1;
+  }
+  const showAge = k => { const a = skyT - signs[k].show; return a >= 0 && a < SHOW ? a : -1; };
+  function animFrame(k) {
+    const s = signs[k], sa = showAge(k);
+    const per = reduced ? 1.6 : sa >= 0 ? (s.type === 'crab' ? 0.12 : 0.09) : (s.type === 'crab' ? 0.6 : 0.32);
+    if (t < s.on) return 1;
+    return 1 + (Math.floor(skyT / per) & 1);
+  }
+
+  function drawSprites(i0, i1) {
+    const gT = reduced ? 0 : skyT;
+    const scrF = (skyT * 22) | 0;
+    const fr = signs.map((s, k) => s.type === 'crab' || s.type === 'run' ? animFrame(k) : 0);
+    const sakA = skyT - sakT;
+    for (let i = i0; i < i1; i++) {
+      if (sA[i] && sA[i] !== fr[sX[i]]) continue;
+      const age = t - sT0[i];
+      if (age < -RES) continue;
+      const col = sC[i] + SH[sL[i]];
+      if (col < 0 || col >= cols) continue;
+      const idx = sR[i] * cols + col;
+      const chr0 = sCh[i];
+      if (age < 0) {
+        if (chr0 === C_SP && hash2(i, 3) < 0.6) continue;
+        resolving++;
+        put(idx, SCR[(hash2(i, scrF) * SCR.length) | 0], P_SCR, 0.22 + 0.5 * (1 + age / RES), 0);
+        continue;
+      }
+      if (chr0 === C_SP) { put(idx, C_SP, 0, 0, 0); continue; }
+      if (!sA[i]) built++;
+      const flash = age < 0.35 ? 0.6 * (1 - age / 0.35) : 0;
+      let p = sP[i], b = sB[i] + flash, chr = chr0, kind = 0;
+      const f = sF[i];
+      switch (sG[i]) {
+        case G_STATIC: if (f & F_HALO) kind = 1; break;
+        case G_WIN: {
+          let on = sX[i] && age > sY[i];
+          if (!reduced && hash2(i, ((skyT * 0.25 + sY[i] * 7) | 0)) < 0.04) on = !on && age > sY[i];
+          if (!on) { p = P_WOFF; b = 0.34 + flash; }
+          else b = 0.6 + 0.25 * hash2(i, 1) + flash;
+          break;
+        }
+        case G_CASTLE: {
+          const y = sY[i];
+          b += 0.05 * Math.sin(gT * 0.9 + y * 5);
+          if (sakA >= 0 && sakA < 1.8) {
+            // A bright sweep runs up the keep as the storm starts.
+            const fr = sakA / 1.3 - y;
+            if (fr > 0 && fr < 0.12) { b += reduced ? 0.15 : 0.45; if (f & F_EDGE) p = P_WHITE; }
+          }
+          if ((f & F_GOLD) && !reduced && hash2(i, (skyT * 2) | 0) < 0.05) { b = 1.05; kind = 1; }
+          break;
+        }
+        case G_SHACHI: {
+          kind = 1;
+          if (sakA >= 0 && sakA < 3.4) {
+            const on = reduced ? 0 : ((sakA * 9) | 0) & 1;
+            b = on ? 1.25 : 1.05;
+            if (on) { p = P_WHITE; if (chr === C_AMP) chr = C_STAR; }
+          } else {
+            const g2 = !reduced && (skyT % 6.5) < 0.16;
+            b = (g2 ? 1.15 : 0.95) + flash;
+            if (g2) p = P_WHITE;
+          }
+          break;
+        }
+        case G_TSU: b += 0.05 * Math.sin(gT * 1.2 + sY[i] * 8); if (f & F_HALO) kind = 1; break;
+        case G_TSBAND: {
+          const y = sY[i], lit = t - (T.BAND + (y - 0.43) * 4);
+          if (lit < 0 && !reduced) { p = P_TS_OFF; b = 0.32 + flash; break; }
+          const sw = skyT - (tsSwitch + (y - 0.43) * 3);
+          const mode = sw >= 0 ? tsMode : tsPrev;
+          const stripe = ((sR[i] + Math.floor(gT * 2.5)) % 3 + 3) % 3;
+          p = BAND[mode][stripe];
+          b = 0.78 + 0.1 * Math.sin(gT * 2 + sR[i] * 0.7) + (lit < 0.4 && !reduced ? 0.4 * (1 - lit / 0.4) : 0);
+          if (sw >= 0 && sw < 0.22) { p = P_WHITE; b = 1.1; }
+          break;
+        }
+        case G_WX: {
+          const lit = t - (T.BAND + 0.9);
+          if (lit < 0 && !reduced) { p = P_TS_OFF; b = 0.35; break; }
+          const sw = skyT - tsSwitch;
+          kind = f & F_HALO;
+          if (tsMode === 0) { p = WX[0]; b = 0.85; }
+          else if (tsMode === 1) { p = reduced || (gT % 1.2) < 0.8 ? WX[1] : WX[0]; b = 0.95; }   // cloudy: orange, a white wink
+          else { p = WX[2]; b = reduced ? 0.95 : 0.75 + 0.3 * (0.5 + 0.5 * Math.sin(gT * 6)); }   // rain: pulsing blue
+          if (sw >= 0 && sw < 0.5 && !reduced) b = 1.25;
+          break;
+        }
+        case G_NEON: {
+          const k = sX[i], on = signOn(k);
+          if (!on) { b = 0.14; break; }
+          const sa = showAge(k);
+          if (sa >= 0) {
+            if (reduced) { p = NEON[(sY[i] + ((sa * 2) | 0)) % NEON.length]; b = 0.95; }
+            else { p = NEON[(sY[i] + ((sa * 9) | 0)) % NEON.length]; b = 0.7 + 0.5 * Math.abs(Math.sin(sa * 11 - sY[i] * 0.7)); }
+            kind = f & F_HALO;
+            break;
+          }
+          b = (0.82 + 0.12 * Math.sin(gT * 3 + sY[i])) * on + flash;
+          if (on === 1) kind = f & F_HALO;
+          break;
+        }
+        case G_STRIP: {
+          const k = sX[i], on = signOn(k);
+          if (!on) { p = P_WOFF; b = 0.2; break; }
+          const sa = showAge(k);
+          const c = sC[i];
+          if (sa >= 0) { p = RB[(((c + (sa * 30) | 0) % 12) + 12) % 12]; b = 1; }
+          else { p = NEON[(((c / 3) | 0) + Math.floor(gT * 2)) % NEON.length]; b = 0.62 * on; }
+          break;
+        }
+        case G_CRAB: {
+          const k = sX[i], on = signOn(k);
+          if (!on) { p = P_WOFF; b = 0.2; break; }
+          const sa = showAge(k);
+          if (sa >= 0 && p !== P_WHITE) { p = reduced ? P_CRAB_L : (((sa * 8) | 0) % 3 === 2 ? P_WHITE : ((sa * 8) | 0) % 3 ? P_CRAB_L : P_CRAB); b = 1; }
+          else b = b * on + (reduced ? 0 : 0.06 * Math.sin(gT * 4));
+          kind = on === 1 ? f & F_HALO : 0;
+          break;
+        }
+        case G_RUN: {
+          const k = sX[i], on = signOn(k);
+          if (!on) { p = P_WOFF; b = 0.2; break; }
+          const sa = showAge(k), role = sY[i];
+          if (role >= 10) {
+            const speed = sa >= 0 ? 18 : 5, n = role - 10;
+            const lit = reduced ? true : ((n + Math.floor(gT * speed)) % 3) === 0;
+            p = lit ? P_BULB : P_BULB_OFF; b = lit ? 1 : 0.45;
+            kind = lit && (f & F_HALO) ? 1 : 0;
+          } else if (role === 0) {
+            if (sa >= 0 && !reduced) { p = RB[(7 + ((sa * 6) | 0)) % 12]; b = 0.7; } else b = 0.6 * on;
+          } else { b = (sa >= 0 && !reduced ? 1.2 : 1) * on; kind = on === 1 ? 1 : 0; }
+          break;
+        }
+        case G_SAKU: {
+          b += reduced ? 0 : 0.08 * Math.sin(gT * 1.7 + sX[i] * 0.9);
+          if (sakA >= 0 && sakA < 2.5) b += 0.25;
+          break;
+        }
+        case G_TAKO: b = 0.72 + (reduced ? 0 : 0.2 * Math.sin(gT * 5 + sX[i] * 1.3)); kind = 1; break;
+        case G_BEACON: { const on = reduced || ((skyT + sC[i] * 0.07) % 1.4) < 0.55; b = on ? 1 : 0.35; kind = on ? 1 : 0; break; }
+      }
+      put(idx, chr, p, b, kind);
+    }
+  }
+
+  function drawStars() {
+    const a = smooth(skyT / 1.2);
+    const sh = SH[0];
+    for (const s of stars) {
+      const col = s.c + sh;
+      if (col < 0 || col >= cols) continue;
+      const tw = reduced ? 0.8 : 0.5 + 0.5 * Math.sin(skyT * s.sp + s.ph);
+      put(s.r * cols + col, s.g, P_STAR, a * s.b * (0.35 + 0.65 * tw), 2);
+    }
+  }
+
+  // Lanterns: drawn live so a tapped stall can set them swinging.
+  function drawLanterns() {
+    const sh = SH[2], la = skyT - lantT;
+    const scrF = (skyT * 22) | 0;
+    for (let i = 0; i < lanterns.length; i++) {
+      const L = lanterns[i], age = t - L.t0;
+      if (age < -RES) continue;
+      let col = L.c + sh;
+      if (age < 0) { putCR(col, L.r, SCR[(hash2(i, scrF) * SCR.length) | 0], P_SCR, 0.5, 0); continue; }
+      let chr = C_O;
+      if (la >= 0 && la < 3 && !reduced) {
+        const s = Math.sin(la * 8 - L.c * 0.35) * (1 - la / 3);
+        if (s > 0.45) col += 1; else if (s < -0.45) col -= 1;
+        chr = Math.abs(s) > 0.2 ? C_o : C_O;
+      }
+      const flick = reduced ? 0 : 0.08 * Math.sin(skyT * 3.1 + L.c);
+      putCR(col, L.r, chr, L.p, (L.s ? 0.72 : 0.9) + flick + (age < 0.35 ? 0.5 : 0), 1);
+    }
+  }
+  // Steam rising off the griddles; a tap makes a big puff.
+  function drawSteam() {
+    const sh = SH[2];
+    for (let k = 0; k < stalls.length; k++) {
+      const S = stalls[k];
+      if (t < S.t0 + 0.6 && !reduced) continue;
+      const pa = skyT - S.puff, puff = pa >= 0 && pa < 2.2 ? 1 - pa / 2.2 : 0;
+      const hgt = 2 + Math.round(puff * 3);
+      for (let c = S.c0 + 2; c <= S.c1 - 2; c++) for (let h = 1; h <= hgt; h++) {
+        const ph = reduced ? 0 : (skyT * 2.5 - h * 0.6) | 0;
+        const q = hash2(c * 7 + h, ph);
+        if (q > 0.28 + 0.6 * puff - (h - 1) * 0.06) continue;
+        const chr = [C_LP, C_RP, C_TILDE, C_DOT, C_Q][(hash2(c, ph + 3) * 5) | 0];
+        putCR(c + sh, S.r0 - h, chr, P_STEAM, (0.36 + 0.4 * puff) * (1 - (h - 1) / (hgt + 1)), 0);
+      }
+    }
+  }
+
+  // Moat: a narrow strip of water mirroring the base and keep.
+  function drawMoat() {
+    if (t < T.CASTLE - 0.4 && !reduced) return;
+    const sh = SH[1], reflA = reduced ? 1 : 0.4 + 0.6 * smooth((t - T.CASTLE - 1) / 2);
+    const n = mB - mT + 1;
+    for (let r = mT; r <= mB; r++) {
+      const q = (r - mT) / Math.max(1, n);
+      for (let c = 0; c <= cz1 + sh && c < cols; c++) {
+        const rn = vnoise(c * 0.15 + skyT * (reduced ? 0.1 : 0.4) * (r & 1 ? 1 : -1), r * 0.9);
+        const srcR = mT - 1 - Math.round((r - mT) * 2.2);
+        const sc = c + Math.round((rn - 0.5) * 2);
+        if (srcR >= 0 && sc >= 0 && sc < cols) {
+          const src = srcR * cols + sc;
+          if (stampA[src] === stamp && cchar[src] !== C_SP && !(ckind[src] & 2)) {
+            const cc = ccol[src], lv = (cc % LEVELS) / 15, sp = (cc / LEVELS) | 0;
+            if (lv > 0.3 && sp !== P_SCR && rn > 0.3) { put(r * cols + c, rn > 0.6 ? C_EQ : C_DASH, sp, lv * (0.75 - 0.2 * q) * reflA, 0); continue; }
+          }
+        }
+        if (rn > 0.55) put(r * cols + c, C_TILDE, P_RIP, 0.3 + 0.2 * (rn - 0.55), 0);
+        else if (rn > 0.4) put(r * cols + c, C_DASH, P_WATER, 0.3, 0);
+        else put(r * cols + c, C_SP, 0, 0, 0);
+      }
+    }
+  }
+
+  // ---------- Canal: base ripples, stretched reflections, pointer and tap rings ----------
+  let rips = [];   // { c, r, t0, amp }
+  const RIP_LIFE = 2.4, RIP_SPEED = reduced ? 7 : 14;
+  function drawWater() {
+    const reflA = reduced ? 1 : 0.4 + 0.6 * smooth((t - T.REFL) / 2);
+    const depth = rows - hr - 1;
+    const gT = skyT;
+    const nr = rips.length;
+    for (let r = hr + 1; r < rows; r++) {
+      const p = (r - hr) / Math.max(1, depth);
+      const m = hr - 1 - Math.floor((r - hr - 1) * 0.62);
+      const fade = 1 - 0.55 * p;
+      const dir = r & 1 ? 1 : -1;
+      const drift = gT * (reduced ? 0.15 : 0.5) * dir;
+      for (let c = 0; c < cols; c++) {
+        const rn = vnoise(c * 0.11 + drift, r * 0.8 + gT * 0.05);
+        let off = 0, hl = 0;
+        for (let k = 0; k < nr; k++) {
+          const R = rips[k], age = gT - R.t0, rad = age * RIP_SPEED, dc = c - R.c;
+          if (dc > rad + 6 || dc < -rad - 6) continue;
+          const dr = (r - R.r) * 2.1, d = Math.sqrt(dc * dc + dr * dr);
+          const w = Math.exp(-(((d - rad) / 1.8) ** 2)) * R.amp * Math.max(0, 1 - age / RIP_LIFE);
+          off += w * 2.2 * Math.sin(d * 0.9); if (w > hl) hl = w;
+        }
+        const dx = Math.round((rn - 0.5) * (1.5 + 4 * p) + off);
+        const sc = c + dx;
+        const i = r * cols + c;
+        if (m >= 0 && sc >= 0 && sc < cols) {
+          const src = m * cols + sc;
+          if (stampA[src] === stamp && cchar[src] !== C_SP && !(ckind[src] & 2)) {
+            const cc = ccol[src], lv = (cc % LEVELS) / 15, sp = (cc / LEVELS) | 0;
+            if (lv > 0.5 && sp !== P_SCR) {
+              if (rn > 0.43) { put(i, rn > 0.6 ? C_EQ : C_DASH, sp, lv * (0.7 - 0.22 * p) * reflA, 0); continue; }
+            } else if (lv > 0.25 && rn > 0.62 && sp !== P_SCR) { put(i, C_DASH, sp, lv * 0.36 * fade * reflA, 0); continue; }
+          }
+        }
+        if (hl > 0.3) { put(i, hl > 0.7 ? C_o : C_TILDE, P_RIP, 0.3 + 0.5 * Math.min(1, hl), 0); continue; }
+        if (rn > 0.62) put(i, C_TILDE, P_WATER, (0.26 + 0.3 * (rn - 0.62)) * fade + 0.06, 0);
+        else if (rn > 0.47) put(i, C_DASH, P_WATER, 0.2 * fade + 0.05, 0);
+        else if (rn > 0.38) put(i, C_DOT, P_WATER, 0.18 * fade + 0.04, 0);
+      }
+    }
+  }
+  function ripple(x, y, amp) {
+    if (rips.length > 12) rips.shift();
+    rips.push({ c: x / cw, r: y / ch, t0: skyT, amp });
+  }
+
+  // ---------- Tonbori cruise boats ----------
+  let boats = [];   // { x (cells), row, dir, v, L, seed, wake }
+  function boatRows() { const d = rows - hr - 1; return [hr + 2, hr + Math.max(3, Math.floor(d * 0.42))]; }
+  function spawnBoat(x, y, user) {
+    if (boats.length >= 3) boats.shift();
+    const [ra, rb] = boatRows();
+    const row = clamp(Math.round(y / ch), ra, rb);
+    const L = clamp(Math.round(cols * 0.16), 12, 24);
+    const dir = x < W / 2 ? 1 : -1;
+    const v = cols / (reduced ? 22 : 11);
+    boats.push({ x: dir > 0 ? -L : cols + 1, row, dir, v, L, seed: (Math.random() * 1e6) | 0, wake: 0 });
+    music('event', 'boat', { x: x / W, user: !!user });
+  }
+  function updateBoats(dt) {
+    for (const B of boats) {
+      B.x += B.dir * B.v * dt;
+      B.wake -= dt;
+      if (B.wake <= 0 && B.x > -B.L && B.x < cols) {
+        B.wake = reduced ? 0.9 : 0.4;
+        const stern = B.dir > 0 ? B.x : B.x + B.L;
+        ripple(stern * cw, (B.row + 1) * ch, 0.55);
+      }
+    }
+    boats = boats.filter(B => B.dir > 0 ? B.x < cols + 2 : B.x > -B.L - 2);
+  }
+  function drawBoats() {
+    for (const B of boats) {
+      const c0 = Math.round(B.x), L = B.L, bow = B.dir > 0 ? c0 + L - 1 : c0;
+      for (let d = 0; d < L; d++) {
+        const c = c0 + d;
+        // Passengers along the open deck.
+        if (d >= 2 && d <= L - 3 && d % 2 === 0) putCR(c, B.row - 1, C_o, P_PASS[(hash2(B.seed, d) * 4) | 0], 0.85, 0);
+        // Gunwale with a row of little lights.
+        putCR(c, B.row, d === 0 ? C_LB : d === L - 1 ? C_RB : C_EQ, d % 3 === 1 ? P_BOAT_L : P_BOAT, d % 3 === 1 ? 0.95 : 0.7, d % 3 === 1 ? 1 : 0);
+        // Hull.
+        if (d >= 1 && d <= L - 2) putCR(c, B.row + 1, d === 1 ? C_BS : d === L - 2 ? C_SL : C_US, P_BOAT, 0.55, 0);
+        // Its reflection.
+        if (d >= 1 && d <= L - 2 && hash2(d, (skyT * 6) | 0) < 0.55) putCR(c + (hash2(d, 5) < 0.5 ? 0 : 1), B.row + 2, C_DASH, d % 3 === 1 ? P_BOAT_L : P_BOAT, 0.3, 0);
+      }
+      // Bow lantern.
+      putCR(bow + B.dir, B.row - 1, C_O, P_CHO, 1, 1);
+      putCR(bow + B.dir, B.row, C_BAR, P_WOOD, 0.6, 0);
+    }
+  }
+
+  // ---------- Petals, weather particles, shooting stars, fireworks ----------
+  function pool(n) { return { n: 0, x: new Float32Array(n), y: new Float32Array(n), vx: new Float32Array(n), vy: new Float32Array(n), age: new Float32Array(n), life: new Float32Array(n), k: new Uint8Array(n), max: n }; }
+  const petals = pool(700), wxp = pool(500);
+  function emit(P, x, y, vx, vy, life, k) {
+    if (P.n >= P.max) return;
+    const i = P.n++;
+    P.x[i] = x; P.y[i] = y; P.vx[i] = vx; P.vy[i] = vy; P.age[i] = 0; P.life[i] = life; P.k[i] = k;
+  }
+  function stepPool(P, dt, fn) {
+    for (let i = 0; i < P.n; i++) {
+      P.age[i] += dt;
+      if (P.age[i] >= P.life[i]) {
+        const j = --P.n;
+        P.x[i] = P.x[j]; P.y[i] = P.y[j]; P.vx[i] = P.vx[j]; P.vy[i] = P.vy[j]; P.age[i] = P.age[j]; P.life[i] = P.life[j]; P.k[i] = P.k[j];
+        i--; continue;
+      }
+      fn(i, dt);
+      P.x[i] += P.vx[i] * dt; P.y[i] += P.vy[i] * dt;
+    }
+  }
+  function updatePetals(dt) {
+    const sa = skyT - sakT;
+    if (sa >= 0 && sa < SAKURA) {
+      const rate = reduced ? 40 : 190, n = Math.floor(rate * dt + Math.random());
+      const x0 = (kcC + SH[1]) * cw;
+      for (let j = 0; j < n; j++) {
+        const fromTree = Math.random() < 0.35;
+        const x = fromTree ? Math.random() * (cz1 + SH[1]) * cw : x0 + (Math.random() - 0.5) * 2 * (cHw[cGround] + 2) * cw;
+        const y = fromTree ? (hr - 2) * ch : (cTop + Math.random() * (cGround - cTop)) * ch;
+        const sp = (reduced ? 0.35 : 1) * W * (0.1 + 0.12 * Math.random());
+        emit(petals, x, y, sp, -H * (0.03 + 0.06 * Math.random()), 3.5 + Math.random() * 3, (Math.random() * 6) | 0);
+      }
+    }
+    stepPool(petals, dt, (i, dt) => {
+      const a = petals.age[i];
+      petals.vy[i] += H * 0.018 * dt;                                    // gentle fall
+      petals.vx[i] += (W * 0.05 - petals.vx[i]) * 0.25 * dt;             // the wind settles
+      petals.x[i] += Math.sin(a * 3 + i) * cw * 0.5 * dt * 4;            // flutter
+    });
+  }
+  function drawPetals() {
+    for (let i = 0; i < petals.n; i++) {
+      const a = petals.age[i] / petals.life[i];
+      const g = PETAL_G[(petals.k[i] + ((petals.age[i] * 5) | 0)) % PETAL_G.length];
+      const x = petals.x[i], y = petals.y[i];
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      const c = ((y / ch) | 0) * cols + ((x / cw) | 0);
+      if (stampA[c] === stamp && cchar[c] !== C_SP) continue;   // petals pass behind the signs and walls
+      putXY(petals.x[i], petals.y[i], g, petals.k[i] % 3 ? P_SAKU : P_SAKU_W, 0.95 * (1 - a * a), 2);
+    }
+  }
+  // Weather around the tower top: rain streaks, cloud puffs, or sparkles for a clear sky.
+  function weatherBurst(mode) {
+    const cx = (kcTs + SH[1] + 0.5) * cw, cy = (tsTop + 3) * ch;
+    const spread = Math.max(14 * cw, W * 0.09);
+    if (mode === 2) {
+      for (let j = 0; j < (reduced ? 50 : 160); j++)
+        emit(wxp, cx + (Math.random() - 0.5) * 2 * spread, cy - Math.random() * H * 0.1, -W * 0.01, H * (0.35 + 0.2 * Math.random()) * (reduced ? 0.4 : 1), 0.4 + Math.random() * 2.6, 0);
+    } else if (mode === 1) {
+      for (let j = 0; j < 9; j++)
+        emit(wxp, cx + (Math.random() - 0.5) * 2 * spread, cy - ch * (Math.random() * 6 - 1), (Math.random() - 0.5) * W * 0.02, 0, 3.2 + Math.random(), 1);
+    } else {
+      for (let j = 0; j < (reduced ? 10 : 28); j++)
+        emit(wxp, cx + (Math.random() - 0.5) * 2 * spread * 0.8, cy + (Math.random() - 0.6) * H * 0.12, 0, 0, 0.8 + Math.random() * 1.6, 2);
+    }
+  }
+  function drawWeather() {
+    for (let i = 0; i < wxp.n; i++) {
+      const a = wxp.age[i] / wxp.life[i], k = wxp.k[i], x = wxp.x[i], y = wxp.y[i];
+      if (y >= yH) continue;
+      if (k === 0) { putXY(x, y, a > 0.85 ? C_COMMA : C_BAR, P_RAIN, 0.95 * (1 - a * a), 2); putXY(x, y - ch, C_DOT, P_RAIN, 0.35 * (1 - a), 2); }
+      else if (k === 1) {
+        const s = Math.sin(a * Math.PI), len = 5;
+        for (let d = -len; d <= len; d++) {
+          const ad = Math.abs(d);
+          putXY(x + d * cw, y, ad === len ? (d < 0 ? C_LP : C_RP) : C_TILDE, ad % 3 ? P_CLOUD : WX[1], 0.75 * s, 2);
+          if (ad < len - 2) putXY(x + d * cw, y - ch, ad === len - 3 ? (d < 0 ? C_LP : C_RP) : C_TILDE, P_CLOUD, 0.4 * s, 2);
+        }
+      } else {
+        const tw = Math.sin(a * Math.PI);
+        putXY(x, y, tw > 0.7 ? C_STAR : C_PLUS, P_WHITE, 1.05 * tw, 3);
+      }
+    }
+  }
+
+  let shooters = [];
+  function spawnShooter(x, y) {
+    const dir = x > W * 0.5 ? -1 : 1;
+    const sp = (reduced ? 0.35 : 1) * Math.min(W, H) * (0.7 + 0.3 * Math.random());
+    const ang = 0.38 + 0.2 * Math.random();
+    shooters.push({ x: x - dir * Math.cos(ang) * sp * 0.25, y: y - Math.sin(ang) * sp * 0.25, vx: dir * Math.cos(ang) * sp, vy: Math.sin(ang) * sp, age: 0, life: reduced ? 1.8 : 0.9 });
+    music('event', 'shoot', { x: x / W });
+  }
+  function updateShooters(dt) {
+    for (const s of shooters) { s.age += dt; s.x += s.vx * dt; s.y += s.vy * dt; }
+    shooters = shooters.filter(s => s.age < s.life);
+  }
+  function drawShooters() {
+    for (const s of shooters) {
+      const a = 1 - s.age / s.life, sp = Math.hypot(s.vx, s.vy), ux = s.vx / sp, uy = s.vy / sp;
+      const chr = ux * uy > 0 ? C_BS : C_SL;
+      for (let k = 0; k < 12; k++) {
+        const x = s.x - ux * k * cw * 0.9, y = s.y - uy * k * cw * 0.9;
+        if (y >= yH * 0.7) continue;
+        putXY(x, y, k === 0 ? C_STAR : k < 4 ? chr : C_DOT, k === 0 ? P_WHITE : P_STAR, a * (1.1 - k * 0.08), k === 0 ? 3 : 2);
+      }
+    }
+  }
+
+  // Fireworks (fixed pools, no per-frame allocation).
+  const MAXP = 2200, MAXR = 10;
+  const fx = new Float32Array(MAXP), fy = new Float32Array(MAXP), fvx = new Float32Array(MAXP), fvy = new Float32Array(MAXP),
+        fage = new Float32Array(MAXP), flife = new Float32Array(MAXP), fp = new Uint16Array(MAXP);
+  const rx = new Float32Array(MAXR), ry = new Float32Array(MAXR), rvy = new Float32Array(MAXR), rty = new Float32Array(MAXR),
+        rg = new Float32Array(MAXR), rp = new Uint16Array(MAXR), rk = new Uint8Array(MAXR);
+  let np = 0, nr = 0;
+  const FW = [NEON[0], NEON[1], NEON[2], NEON[3], NEON[4], P_GOLD, P_SAKU, P_WHITE];
+  function launch(x, y) {
+    if (nr >= MAXR) return;
+    const i = nr++;
+    rx[i] = x; ry[i] = yH;
+    rty[i] = Math.min(y, yH - 10 * ch);
+    rg[i] = H * (reduced ? 0.8 : 1.2);
+    rvy[i] = -Math.sqrt(2 * rg[i] * (ry[i] - rty[i]));
+    rp[i] = FW[(Math.random() * FW.length) | 0];
+    rk[i] = Math.random() < 0.35 ? 1 : 0;   // some are kamuro willows that droop in gold
+    music('event', 'launch', { x: x / W, dur: Math.sqrt(2 * (ry[i] - rty[i]) / rg[i]) });
+  }
+  function burst(x, y, p, willow) {
+    const n = reduced ? 50 + ((Math.random() * 20) | 0) : 130 + ((Math.random() * 70) | 0);
+    let p2 = p;
+    while (p2 === p) p2 = FW[(Math.random() * FW.length) | 0];
+    const sp = H * (0.11 + 0.07 * Math.random()) * (reduced ? 0.55 : 1);
+    music('event', 'burst', { x: x / W, calm: reduced, willow });
+    for (let j = 0; j < n && np < MAXP; j++) {
+      const z = 2 * Math.random() - 1, a = Math.random() * 6.2832, rr = Math.sqrt(1 - z * z);
+      const v = sp * (0.85 + 0.15 * Math.random()), i = np++;
+      fx[i] = x; fy[i] = y; fvx[i] = rr * Math.cos(a) * v; fvy[i] = rr * Math.sin(a) * v;
+      fage[i] = 0; flife[i] = willow ? 2.4 + Math.random() * 1.2 : 1.3 + Math.random() * 0.9; fp[i] = willow ? P_GOLD : j % 3 ? p : p2;
+    }
+    for (let j = 0; j < (reduced ? 12 : 30) && np < MAXP; j++) {
+      const a = Math.random() * 6.2832, v = sp * 0.3 * Math.random(), i = np++;
+      fx[i] = x; fy[i] = y; fvx[i] = Math.cos(a) * v; fvy[i] = Math.sin(a) * v - H * 0.02;
+      fage[i] = 0; flife[i] = 2.4 + Math.random(); fp[i] = P_ROCKET;
+    }
+  }
+  function updateFireworks(dt) {
+    for (let i = 0; i < nr; i++) {
+      rvy[i] += rg[i] * dt; ry[i] += rvy[i] * dt;
+      if (ry[i] <= rty[i] || rvy[i] > -H * 0.05) {
+        burst(rx[i], Math.max(ry[i], rty[i]), rp[i], rk[i]);
+        nr--; rx[i] = rx[nr]; ry[i] = ry[nr]; rvy[i] = rvy[nr]; rty[i] = rty[nr]; rg[i] = rg[nr]; rp[i] = rp[nr]; rk[i] = rk[nr]; i--;
+      }
+    }
+    const g = H * 0.075, drag = 1 - Math.min(0.5, 0.9 * dt);
+    for (let i = 0; i < np; i++) {
+      fage[i] += dt;
+      if (fage[i] >= flife[i]) {
+        np--; fx[i] = fx[np]; fy[i] = fy[np]; fvx[i] = fvx[np]; fvy[i] = fvy[np];
+        fage[i] = fage[np]; flife[i] = flife[np]; fp[i] = fp[np]; i--; continue;
+      }
+      fvx[i] *= drag; fvy[i] = fvy[i] * drag + g * dt;
+      fx[i] += fvx[i] * dt; fy[i] += fvy[i] * dt;
+    }
+  }
+  function drawFireworks() {
+    // Kind bit 2: full alpha through the loop's fade, and never mirrored as a building light.
+    for (let i = 0; i < nr; i++) {
+      putXY(rx[i], ry[i], C_CARET, P_ROCKET, 1, 3);
+      for (let k = 1; k <= 4; k++) putXY(rx[i], ry[i] + k * ch, k < 3 ? C_COLON : C_DOT, P_ROCKET, 0.75 - 0.14 * k, 2);
+    }
+    for (let i = 0; i < np; i++) {
+      const a = fage[i] / flife[i];
+      if (fy[i] >= yH - ch) continue;
+      if (a > 0.55 && hash2(i, frameNo) < 0.25) continue;
+      const chr = a < 0.25 ? C_STAR : a < 0.4 ? C_o : a < 0.7 ? C_PLUS : C_DOT;
+      putXY(fx[i], fy[i], chr, fp[i], 0.3 + 0.8 * Math.pow(1 - a, 0.7), 2);
+    }
+  }
+
+  // ---------- Drawing ----------
+  // Bucket by colour so fillStyle changes once per colour, not once per cell.
+  function drawCells(alpha) {
+    counts.fill(0);
+    for (let i = 0; i < nT; i++) counts[ccol[touched[i]]]++;
+    let acc = 0;
+    for (let c = 0; c < NCOLOR; c++) { const n = counts[c]; counts[c] = acc; acc += n; }
+    for (let i = 0; i < nT; i++) { const c = touched[i]; order[counts[ccol[c]]++] = c; }
+    let cur = -1, n = 0, fw = -1;
+    for (let i = 0; i < nT; i++) {
+      const c = order[i];
+      if (cchar[c] === C_SP) continue;
+      const f = ckind[c] & 2;
+      if (f !== fw) { fw = f; ctx.globalAlpha = f ? 1 : alpha; }
+      const cc = ccol[c];
+      if (cc !== cur) { cur = cc; ctx.fillStyle = COLSTR[cc]; }
+      const row = (c / cols) | 0;
+      ctx.fillText(CH[cchar[c]], (c - row * cols) * cw, row * ch);
+      n++;
+    }
+    ctx.globalAlpha = 1;
+    letters = n;
+  }
+
+  // Light halos: one pre-rendered radial sprite per palette entry.
+  let halos = [];
+  function makeHalos() {
+    const R = Math.max(6, cw * 2.2);
+    halos = PAL.map(([r, g, b]) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = Math.ceil(R * 2);
+      const x = c.getContext('2d'), gr = x.createRadialGradient(R, R, 0, R, R, R);
+      gr.addColorStop(0, 'rgba(255,255,255,0.6)');
+      gr.addColorStop(0.2, `rgba(${r | 0},${g | 0},${b | 0},0.5)`);
+      gr.addColorStop(0.55, `rgba(${r | 0},${g | 0},${b | 0},0.12)`);
+      gr.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
+      x.fillStyle = gr; x.fillRect(0, 0, c.width, c.height);
+      return c;
+    });
+  }
+  function drawHalos(alpha) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < nT; i++) {
+      const c = touched[i];
+      if (!(ckind[c] & 1) || cchar[c] === C_SP) continue;
+      const img = halos[(ccol[c] / LEVELS) | 0], row = (c / cols) | 0;
+      ctx.globalAlpha = clb[c] * (ckind[c] & 2 ? 1 : alpha) * 0.5;
+      ctx.drawImage(img, (c - row * cols + 0.5) * cw - img.width / 2, (row + 0.5) * ch - img.height / 2);
+    }
+    ctx.restore();
+  }
+
+  // Bloom: shrink the frame, remove the background with 'difference', blur, and add it back on top.
+  const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
+  const GLOW_DIV = 5, GLOW_A = 0.72;
+  function drawGlow() {
+    const gw = Math.ceil(W / GLOW_DIV), gh = Math.ceil(H / GLOW_DIV);
+    if (glow.width !== gw || glow.height !== gh) { glow.width = gw; glow.height = gh; }
+    gctx.setTransform(1, 0, 0, 1, 0, 0);
+    gctx.globalCompositeOperation = 'copy';
+    gctx.filter = 'blur(2px)';
+    gctx.drawImage(canvas, 0, 0, gw, gh);
+    gctx.filter = 'none';
+    gctx.globalCompositeOperation = 'difference';
+    gctx.setTransform(gw / W, 0, 0, gh / H, 0, 0);
+    gctx.fillStyle = bgGrad;
+    gctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = GLOW_A;
+    ctx.drawImage(glow, 0, 0, W, H);
+    ctx.restore();
+  }
+
+  // Title typed out over the canal in warm orange neon.
+  let typed = 0;
+  function titleCount(tt) {
+    if (tt < T.TITLE) return 0;
+    if (tt < TB_START) return Math.min(TITLE_A.length, 1 + Math.floor((tt - T.TITLE) / TA_STEP));
+    return TITLE_A.length + Math.min(TITLE_B.length, 1 + Math.floor((tt - TB_START) / TB_STEP));
+  }
+  function drawTitle(alpha) {
+    const n = titleCount(t);
+    typed = n;
+    if (!n || alpha < 0.01) return;
+    const full = TITLE_A + TITLE_B;
+    const tf = Math.round(clamp(Math.min(W * 0.08, H * 0.062), 20, 60));
+    ctx.save();
+    ctx.font = `700 ${tf}px ${MONO}`;
+    ctx.textBaseline = 'middle';
+    const adv = ctx.measureText('M').width * 1.08;
+    const yTop = (boatRows()[1] + 2) * ch, y = yTop + (H - yTop) * 0.38;
+    const x0 = W / 2 - adv * full.length / 2;
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(255,120,30,0.95)';
+    ctx.shadowBlur = tf * 0.45;
+    for (let k = 0; k < n; k++) {
+      const s = full[k];
+      if (s === ' ') continue;
+      const tk = k < TITLE_A.length ? T.TITLE + k * TA_STEP : TB_START + (k - TITLE_A.length) * TB_STEP;
+      const fresh = reduced ? 0 : clamp(1 - (t - tk) / 0.25, 0, 1);
+      ctx.fillStyle = fresh > 0 ? `rgb(255,${(170 + 85 * fresh) | 0},${(80 + 175 * fresh) | 0})` : '#ffab4a';
+      ctx.fillText(s, x0 + k * adv, y);
+    }
+    const doneT = TB_START + TITLE_B.length * TB_STEP;
+    if (!reduced && t < doneT + 1.6 && (skyT % 0.8) < 0.45) { ctx.fillStyle = '#ffe2c2'; ctx.fillText('_', x0 + n * adv, y); }
+    const sub = smooth((t - doneT - 0.2) / 0.8);
+    if (sub > 0) {
+      ctx.globalAlpha = alpha * sub * 0.85;
+      ctx.shadowBlur = tf * 0.3;
+      ctx.font = `500 ${Math.round(tf * 0.38)}px "Noto Sans TC", system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd2a8';
+      ctx.fillText('大 阪 の 夜', W / 2, y + tf * 0.78);
+    }
+    ctx.restore();
+  }
+
+  function render() {
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+    ctx.textBaseline = 'top';
+    ctx.font = cellFont;
+    const alpha = reduced ? 1 : Math.min(smooth(t / 0.8), 1 - smooth((t - T.FADE) / T.FADE_DUR));
+    stamp++; nT = 0; built = 0; resolving = 0;
+    drawStars();
+    drawShooters();
+    drawFireworks();
+    if (alpha > 0.001) {
+      drawSprites(0, nS);
+      drawSteam();
+      drawLanterns();
+      drawMoat();
+      drawWater();
+      drawBoats();
+    }
+    drawWeather();
+    drawPetals();
+    drawCells(alpha);
+    drawHalos(alpha);
+    drawGlow();
+    drawTitle(alpha);
+  }
+
+  // ---------- Loop, HUD, controls ----------
+  let paused = false, last = performance.now();
+  let par = 0, parTo = 0;
+  let frames = 0, fpsT = last, fps = 0, hudT = 0, nextShoot = 7, autoBoat = false;
+
+  function phaseName() {
+    let s = PHASES[0][1];
+    for (const [a, nm] of PHASES) if (t >= a) s = nm;
+    return s;
+  }
+  function updateHud(now) {
+    const tail = paused ? 'paused' : `${fps} fps`;
+    const pct = nSolid ? Math.min(100, 100 * built / nSolid).toFixed(1) : '0.0';
+    hudEl.textContent = W < 640 ? `${phaseName()}  built ${pct}%  ${tail}`
+      : `phase ${phaseName()}  built ${pct}%  letters ${letters.toLocaleString('en-US')}  ${tail}`;
+    hudT = now;
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); // no jumps after a hidden tab
+    last = now;
+    if (needResize) resize();
+    if (!paused) {
+      const t1 = t, typed1 = titleCount(t);
+      skyT += dt;
+      if (!reduced) {
+        // Linger on the finished city: the scene clock waits just before the fade for one more music loop.
+        if (t < T.FADE - 0.3) linger = 0;
+        if (linger < LINGER && t + dt >= T.FADE - 0.3) { t = Math.max(t, T.FADE - 0.3); linger += dt; } else t += dt;
+        if (t >= T.END) { t = 0; autoBoat = false; music('restart'); }
+        if (t > 3 && t < T.FADE && skyT > nextShoot) {
+          spawnShooter(W * (0.15 + 0.7 * Math.random()), H * (0.04 + 0.1 * Math.random()));
+          nextShoot = skyT + 8 + Math.random() * 7;
+        }
+        // One cruise boat drifts through each loop once the reflections are up.
+        if (!autoBoat && t > T.REFL + 0.6 && t < T.FADE) { autoBoat = true; spawnBoat(W * 0.2, (boatRows()[0] + 2) * ch, false); }
+      }
+      frameNo++;
+      updateBoats(dt);
+      updatePetals(dt);
+      stepPool(wxp, dt, (i, dt) => { if (wxp.k[i] === 1) wxp.vy[i] = 0; });
+      updateFireworks(dt);
+      updateShooters(dt);
+      rips = rips.filter(r => skyT - r.t0 < RIP_LIFE);
+      if (Math.abs(parTo - par) > 0.002) par += (parTo - par) * Math.min(1, dt * 1.6);
+      SH[0] = Math.round(-par * 1); SH[1] = Math.round(-par * 2); SH[2] = Math.round(-par * 3.5);
+      render(); dirty = false; frames++;
+      soundCues(t1, t, typed1);
+    } else if (dirty) { render(); dirty = false; frames++; }
+    if (now - fpsT >= 500) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; }
+    if (now - hudT >= 250) updateHud(now);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- Sound cues ----------
+  const music = (fn, ...a) => window.AsciiAudio && AsciiAudio[fn](...a);
+  const crossed = (a, b, x) => a < x && x <= b;
+  function soundCues(a, b, typed1) {
+    if (!window.AsciiAudio || b < a) return;
+    if (crossed(a, b, T.MOON)) music('event', 'moon');
+    if (crossed(a, b, T.CASTLE)) music('event', 'build', { dur: T.CASTLE_DUR, low: 1 });
+    if (crossed(a, b, T.CASTLE + T.CASTLE_DUR - 0.3)) music('event', 'shachi');
+    if (crossed(a, b, T.TSU)) music('event', 'build', { dur: T.TSU_DUR });
+    if (resolving > 0) music('event', 'resolve');
+    signs.forEach((s, i) => { if (crossed(a, b, s.on)) music('event', 'neon', { i, big: s.type === 'crab' || s.type === 'run' }); });
+    lanterns.forEach((L, i) => { if (crossed(a, b, L.t0)) music('event', 'lantern', { i }); });
+    if (crossed(a, b, T.BAND)) music('event', 'band');
+    const n = titleCount(b);
+    if (n > typed1) music('event', 'type', { space: (TITLE_A + TITLE_B)[n - 1] === ' ' });
+    if (crossed(a, b, TB_START + TITLE_B.length * TB_STEP + 0.1)) music('event', 'titleDone');
+    if (crossed(a, b, T.FADE)) music('event', 'fade');
+  }
+
+  function togglePause() { paused = !paused; dirty = true; updateHud(performance.now()); music(paused ? 'pause' : 'resume'); }
+  function replay() {
+    t = T_START; linger = 0; np = 0; nr = 0; shooters = []; rips = []; boats = []; petals.n = 0; wxp.n = 0;
+    sakT = -99; lantT = -99; autoBoat = false; signs.forEach(s => { s.show = -99; s.echo = -99; });
+    paused = false; dirty = true; music('resume'); music('restart');
+  }
+
+  // Hit tests in screen pixels (each landmark lives on its own parallax layer).
+  const isBuilt = t0 => reduced || (t >= t0 && t < T.FADE + T.FADE_DUR * 0.6);
+  function onCastle(x, y) {
+    if (!isBuilt(T.CASTLE + 1)) return false;
+    const r = Math.floor(y / ch), c = x / cw - SH[1] - 0.5;
+    if (r < cTop - 1 || r > cGround) return false;
+    let w = 0;
+    for (let k = Math.max(0, r - 1); k <= Math.min(rows - 1, r + 1); k++) w = Math.max(w, cHw[k]);
+    return Math.abs(c - kcC) <= w + 1.5;
+  }
+  function onTsu(x, y) {
+    if (!isBuilt(T.TSU + 0.6)) return false;
+    const r = Math.floor(y / ch), c = x / cw - SH[1] - 0.5;
+    if (r < tsTop - 1 || r >= hr) return false;
+    let w = 0;
+    for (let k = Math.max(0, r - 1); k <= Math.min(rows - 1, r + 1); k++) w = Math.max(w, tsHw[k]);
+    return Math.abs(c - kcTs) <= Math.max(w, 2) + 1.5;
+  }
+  function signAt(x, y) {
+    const r = Math.floor(y / ch), c = Math.floor(x / cw) - SH[2];
+    let best = -1;
+    signs.forEach((s, k) => {
+      if (t < s.on && !reduced) return;
+      const pad = s.type === 'v' ? 1 : 0;
+      if (c >= s.c0 - pad && c <= s.c1 + pad && r >= s.r0 - 1 && r <= s.r1 + 1) best = k;
+    });
+    return best;
+  }
+  function stallAt(x, y) {
+    const r = Math.floor(y / ch), c = Math.floor(x / cw) - SH[2];
+    for (let k = 0; k < stalls.length; k++) {
+      const S = stalls[k];
+      if (t < S.t0 && !reduced) continue;
+      if (c >= S.c0 - 1 && c <= S.c1 + 1 && r >= S.r0 - 2 && r <= S.r0 + 3) return k;
+    }
+    return -1;
+  }
+  function tapAt(x, y) {
+    let k;
+    if (onCastle(x, y)) {
+      sakT = skyT;
+      music('event', 'sakura', { x: x / W });
+    } else if (onTsu(x, y)) {
+      tsPrev = tsMode; tsMode = (tsMode + 1) % 3; tsSwitch = skyT;
+      weatherBurst(tsMode);
+      music('event', 'weather', { mode: tsMode, x: x / W });
+    } else if ((k = signAt(x, y)) >= 0) {
+      const s = signs[k], cx = (s.c0 + s.c1) / 2;
+      s.show = skyT;
+      signs.forEach((o, j) => { if (j !== k) o.echo = skyT + Math.abs((o.c0 + o.c1) / 2 - cx) / 45 + Math.abs(o.r0 - s.r0) / 60; });
+      music('event', 'neonShow', { type: s.type, x: x / W });
+    } else if ((k = stallAt(x, y)) >= 0) {
+      stalls[k].puff = skyT; lantT = skyT;
+      music('event', 'sizzle', { x: x / W });
+    } else if (y > (hr + 1) * ch) {
+      ripple(x, y, 1.4);
+      if (t >= T.CITY || reduced) spawnBoat(x, y, true);
+      else music('event', 'ripple', { x: x / W });
+    } else launch(x, y);
+    dirty = true;
+  }
+
+  addEventListener('resize', () => { needResize = true; });
+  addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return; // leave Cmd/Ctrl+R alone
+    if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); togglePause(); }
+    else if (e.key === 'r' || e.key === 'R') replay();
+  });
+  // A press only counts as a tap if it moved less than 8 px; moving (or dragging a finger)
+  // shifts the parallax and trails soft ripples across the canal.
+  let downX = 0, downY = 0, pressed = false, dragged = false, tapTimer = 0, tapResumed = false, lastRip = 0, ripX = -1e9, ripY = 0;
+  const setPar = e => { if (!reduced) parTo = clamp(e.clientX / W * 2 - 1, -1, 1); };
+  const moveRipple = e => {
+    if (e.clientY <= (hr + 1) * ch || paused) return;
+    if (skyT - lastRip < 0.15 || Math.hypot(e.clientX - ripX, e.clientY - ripY) < cw * 3) return;
+    lastRip = skyT; ripX = e.clientX; ripY = e.clientY;
+    ripple(e.clientX, e.clientY, 0.6);
+  };
+  canvas.addEventListener('pointerdown', e => {
+    pressed = true; dragged = false; downX = e.clientX; downY = e.clientY;
+    if (e.pointerType !== 'mouse') setPar(e);
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (e.pointerType === 'mouse' || pressed) { setPar(e); moveRipple(e); }
+    if (pressed && Math.hypot(e.clientX - downX, e.clientY - downY) >= 8) dragged = true;
+  });
+  const ptrOff = () => { pressed = false; parTo = 0; };
+  canvas.addEventListener('pointerleave', ptrOff);
+  canvas.addEventListener('pointercancel', ptrOff);
+  canvas.addEventListener('pointerup', e => {
+    const wasTap = pressed && !dragged;
+    pressed = false;
+    if (e.pointerType !== 'mouse') parTo = 0;
+    if (e.button > 0 || !wasTap) return;
+    if (tapTimer) { clearTimeout(tapTimer); tapTimer = 0; if (!tapResumed) togglePause(); return; }
+    tapTimer = setTimeout(() => { tapTimer = 0; }, 280);
+    tapResumed = paused;
+    if (paused) { togglePause(); return; }   // a tap on the paused scene just resumes it
+    tapAt(e.clientX, e.clientY);
+  });
+
+  // Hint language: ?lang= wins, then saved site preference, then browser.
+  let pref = null;
+  try { pref = new URLSearchParams(location.search).get('lang'); } catch (e) {}
+  if (!pref) { try { pref = localStorage.getItem('lang'); } catch (e) {} }
+  if (!pref) pref = navigator.language || 'en';
+  const zh = String(pref).toLowerCase().startsWith('zh');
+  document.documentElement.lang = zh ? 'zh-Hant' : 'en';
+  // Touch screens have no keyboard, and the full hint would not fit on a phone.
+  const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+  hintEl.textContent = touch ? (zh ? '點城 · 運河 · 招牌 · 通天閣 · 天空 · 雙擊暫停' : 'tap castle · canal · signs · tower · sky')
+                             : (zh ? '點大阪城櫻吹雪 · 點運河開遊船 · 點招牌霓虹秀 · 點通天閣換天氣燈 · 點天空放煙火 · 雙擊/空白鍵 暫停 · R 重播 · M 音樂'
+                                   : 'click castle: sakura · canal: boat · signs: neon show · Tsutenkaku: weather light · sky: fireworks · double-click / Space pause · R replay · M music');
+
+  // Score: an original matsuri-bayashi style piece in the bright yo scale on D (D E G A B, no
+  // semitones), 140 bpm so that 56 beats (14 bars) = one 24 s scene loop; it restarts every loop.
+  // Bars 0-1: a solo shinobue-like flute call over a drone and single big drum strokes; bars 2-11:
+  // the festival groove: odaiko "don . don . doko", shime-daiko eighths with rolls, the kane's
+  // "chan chi-ki" brass clack, a driving shamisen ostinato and the flute melody, with hand claps
+  // joining halfway; bars 12-13: a drum roll, a last unison stroke and a held flute note for the fade.
+  if (window.AsciiAudio) AsciiAudio.init({
+    bpm: 56 * 60 / T.END, master: 0.62, reverb: 0.22, reverbTime: 2.2,
+    build(a) {
+      const N = AsciiAudio.notes, TR = AsciiAudio.transpose, freq = AsciiAudio.freq, LOOP = 56;
+      const YO = ['D5', 'E5', 'G5', 'A5', 'B5', 'D6', 'E6', 'G6', 'A6', 'B6'];
+      // Instruments.
+      const odaiko = (tt, vel) => {
+        a.kick(tt, vel);
+        a.noise(tt, { dur: 0.35, filter: 'lowpass', freq: 260, vel: vel * 0.7, wet: 0.25 });
+        a.noise(tt, { dur: 0.03, filter: 'bandpass', freq: 1200, q: 2, vel: vel * 0.25, wet: 0.1 });
+      };
+      const shime = (tt, vel, pan) => {
+        a.noise(tt, { dur: 0.06, filter: 'bandpass', freq: 3400, q: 3, vel, pan, wet: 0.12 });
+        a.pop(tt, { freq: 620, vel: vel * 0.35, pan, bus: 'music' });
+      };
+      const kane = (tt, vel) => {
+        // Small hand gong: inharmonic ring cut short by the striker, plus a bright scrape.
+        a.bell(tt, 1870, 0.22, { vel: vel * 0.9, pan: 0.35, wet: 0.12 });
+        a.bell(tt, 2730, 0.14, { vel: vel * 0.5, pan: 0.35, wet: 0.12 });
+        a.noise(tt, { dur: 0.05, filter: 'highpass', freq: 5200, vel: vel * 0.55, pan: 0.35, wet: 0.08 });
+      };
+      const shamisen = (tt, note, vel) => {
+        a.pluck(tt, note, 0.32, { type: 'sawtooth', vel, pan: -0.3, wet: 0.15 });
+        a.noise(tt, { dur: 0.02, filter: 'highpass', freq: 2800, vel: vel * 0.3, pan: -0.3, wet: 0.05 });   // bachi snap
+      };
+      const fue = (tt, note, sec, vel) => {
+        a.lead(tt, note, sec * 0.92, { type: 'sine', vel, cutoff: 5000, wet: 0.35, pan: 0.15 });
+        a.lead(tt, TR(note, 12), sec * 0.8, { type: 'triangle', vel: vel * 0.12, cutoff: 6000, wet: 0.35, pan: 0.15 });
+        a.noise(tt, { dur: Math.min(0.5, sec * 0.7), filter: 'bandpass', freq: freq(note) * 1.5, q: 4, attack: 0.04, vel: vel * 0.13, wet: 0.3, pan: 0.15 });
+      };
+      // Shamisen ostinato per bar (eighth notes), on the yo-scale degrees.
+      const PD = ['D3', 'D4', 'A3', 'D4', 'B3', 'A3', 'G3', 'A3'];
+      const PG = ['G3', 'D4', 'G4', 'D4', 'E4', 'D4', 'B3', 'D4'];
+      const PA = ['A3', 'E4', 'A4', 'E4', 'D4', 'B3', 'A3', 'E4'];
+      const SHAM = [null, null, PD, PD, PG, PD, PD, PA, PG, PD, PG, PA, PD, null];
+      const ROOT = ['D2', 'D2', 'D2', 'D2', 'G2', 'D2', 'D2', 'A2', 'G2', 'D2', 'G2', 'A2', 'D2', 'D2'];
+      a.every(0.25, (tt, s) => {
+        const beat = (s * 0.25) % LOOP, bar = Math.floor(beat / 4), q = beat % 4, f = q % 1;
+        const groove = bar >= 2 && bar <= 11;
+        // Drone under the whole piece.
+        if (beat === 0) a.pad(tt, ['D3', 'A3'], a.beats(LOOP - 6), { vel: 0.22, cutoff: 650, attack: 2, release: 2 });
+        if (bar < 2) {
+          if (q === 0) odaiko(tt, bar === 0 ? 0.7 : 0.6);
+          if (bar === 1 && (q === 3 || q === 3.5)) odaiko(tt, 0.45);
+          if (bar === 1 && q >= 2 && f === 0) kane(tt, 0.25);
+          return;
+        }
+        if (groove) {
+          // Odaiko: "don . don . (do-ko)".
+          if (q === 0) odaiko(tt, 0.66);
+          if (q === 2) odaiko(tt, 0.56);
+          if (q === 3.5 || q === 3.75) odaiko(tt, 0.38);
+          // Shime-daiko: steady eighths, sixteenth rolls into every other bar.
+          if (f === 0 || f === 0.5) shime(tt, f === 0.5 ? 0.42 : 0.28, -0.15);
+          if (bar % 2 === 1 && q >= 3 && (f === 0.25 || f === 0.75)) shime(tt, 0.3, 0.15);
+          // Kane: "chan . chi-ki".
+          if (f === 0) kane(tt, 0.32);
+          else if (f === 0.5) kane(tt, 0.16);
+          else if (f === 0.75) kane(tt, 0.2);
+          // Hand claps on 2 and 4 from bar 6.
+          if (bar >= 6 && (q === 1 || q === 3)) {
+            a.noise(tt, { dur: 0.12, filter: 'bandpass', freq: 1500, q: 0.9, vel: 0.26, wet: 0.2 });
+            a.noise(tt + 0.011, { dur: 0.08, filter: 'bandpass', freq: 2200, q: 1, vel: 0.14, wet: 0.2 });
+          }
+          // Shamisen and bass.
+          const pat = SHAM[bar];
+          if (pat && f % 0.5 === 0) shamisen(tt, pat[(q * 2) | 0], q === 0 ? 0.5 : 0.36);
+          if (q === 0) a.bass(tt, ROOT[bar], a.beats(0.8), { vel: 0.5 });
+          if (q === 2.5) a.bass(tt, ROOT[bar], a.beats(0.4), { vel: 0.36 });
+          if (q === 3) a.bass(tt, TR(ROOT[bar], 7), a.beats(0.4), { vel: 0.3 });
+        } else if (bar === 12) {
+          // Drum roll getting louder, then a unison stroke.
+          if (q < 3.5) odaiko(tt, 0.25 + 0.4 * q / 3.5);
+          if (f === 0) shime(tt, 0.35, 0);
+          if (q % 2 === 0) shamisen(tt, 'D3', 0.5);
+        } else if (bar === 13 && q === 0) {
+          odaiko(tt, 0.8); kane(tt, 0.4); shamisen(tt, 'D3', 0.6); shamisen(tt + 0.02, 'A3', 0.4); shamisen(tt + 0.04, 'D4', 0.4);
+          a.bass(tt, 'D2', a.beats(3), { vel: 0.5 });
+        }
+      });
+      // Flute: intro call (bars 0-1), melody (bars 2-11), cadence (bars 12-13).
+      const FLUTE = N('D6:1.5 E6:.5 D6:1 B5:1 | A5:.5 B5 D6:1 A5:2 | ' +
+        'A5:.5 B5 D6:1 B5:.5 A5 G5:1 | A5:.5 B5 D6 E6 D6:1 B5:1 | A5:.5 G5 E5 G5 A5:1 B5:.5 A5 | G5:.5 E5 D5:1 r:1 E5:.5 G5 | ' +
+        'A5:.5 A5 D6:1 E6:.5 D6 B5:1 | D6:.5 E6 G6:1 E6:.5 D6 B5 D6 | E6:.5 D6 B5 A5 G5:1 A5:.5 B5 | A5:2 r:1 D6:.5 E6 | ' +
+        'G6:.5 E6 D6 E6 G6:1 A6:1 | B6:.5 A6 G6 E6 D6:1 E6:.5 D6 | B5:.5 A5 B5 D6 E6:2 | D6:3 r:1');
+      a.part(FLUTE, (tt, e) => fue(tt, e.note, e.sec, e.beat < 8 ? 0.42 : 0.5), { length: LOOP });
+      // A plucked koto answer an octave down on the melody's longer notes, bars 6-11.
+      a.part(N('r:24 D5:2 B4:2 | A4:2 D5:2 | G4:2 A4:2 | E5:2 D5:2 | G5:2 E5:2 | D5:2 E5:2'), (tt, e) => {
+        if (e.note) a.pluck(tt, e.note, 0.9, { type: 'triangle', vel: 0.3, pan: 0.4, wet: 0.35 });
+      }, { length: LOOP });
+
+      // ---- Effects, in sync with the picture ----
+      const pan = x => ((x == null ? 0.5 : x) * 2 - 1) * 0.8;
+      a.on('moon', (a, d, t) => a.chime(t, 'D6', 3, { vel: 0.13 }));
+      a.on('build', (a, d, t) => a.sweep(t, d.dur || 2, { from: d.low ? 90 : 150, to: d.low ? 800 : 1600, q: 2.2, attack: (d.dur || 2) * 0.85, vel: 0.24, bus: 'sfx', wet: 0.3 }), { gap: 0.5 });
+      a.on('resolve', (a, d, t) => a.tick(t, { vel: 0.05 }), { gap: 0.13 });
+      a.on('shachi', (a, d, t) => { ['D7', 'B6', 'E7'].forEach((n, i) => a.bell(t + i * 0.09, n, 1.4, { vel: 0.1, bus: 'sfx', pan: -0.5, wet: 0.5 })); });
+      a.on('neon', (a, d, t) => {
+        a.noise(t, { dur: 0.2, filter: 'bandpass', freq: 150 + (d.i % 4) * 45, q: 6, attack: 0.01, vel: d.big ? 0.6 : 0.42, bus: 'sfx', wet: 0.1 });
+        a.ding(t + 0.05, YO[(d.i * 3) % YO.length], { vel: d.big ? 0.12 : 0.07, dur: 0.9 });
+      }, { gap: 0.11 });
+      a.on('lantern', (a, d, t) => a.pop(t, { freq: 500 + (d.i % 5) * 60, vel: 0.1, pan: ((d.i % 7) / 3 - 1) * 0.7 }), { gap: 0.09 });
+      a.on('band', (a, d, t) => ['D5', 'E5', 'G5', 'A5', 'B5', 'D6'].forEach((n, i) => a.celesta(t + i * 0.1, n, 1.2, { vel: 0.26, bus: 'sfx', pan: 0.6, wet: 0.45 })));
+      a.on('type', (a, d, t) => { if (!d.space) a.tick(t, { vel: 0.15 }); }, { gap: 0.05 });
+      a.on('titleDone', (a, d, t) => a.chime(t, 'D6', 3, { vel: 0.22 }));
+      a.on('fade', (a, d, t) => a.sweep(t, T.FADE_DUR, { from: 3000, to: 300, q: 1.2, attack: 0.8, vel: 0.11, bus: 'sfx', wet: 0.6 }));
+      // Taps.
+      a.on('sakura', (a, d, t) => {
+        // A gust of wind, a rising koto glissando and the shachihoko glinting.
+        const p = pan(d.x);
+        a.whoosh(t, { dur: 1.8, freq: 300, freqEnd: 2400, q: 0.8, vel: 0.14, pan: p, wet: 0.4 });
+        YO.forEach((n, i) => a.pluck(t + 0.05 + i * 0.05, TR(n, -12), 1.2, { type: 'sawtooth', vel: 0.26, bus: 'sfx', pan: p + (i - 5) * 0.05, wet: 0.4 }));
+        [0.7, 0.95, 1.25].forEach((dt, i) => a.bell(t + dt, ['E7', 'B6', 'D7'][i], 1.6, { vel: 0.1, bus: 'sfx', pan: p, wet: 0.5 }));
+      }, { gap: 0.4 });
+      a.on('weather', (a, d, t) => {
+        const p = pan(d.x);
+        if (d.mode === 0) ['D6', 'G6', 'A6', 'D7'].forEach((n, i) => a.bell(t + i * 0.08, n, 1.5, { vel: 0.2, bus: 'sfx', pan: p, wet: 0.5 }));
+        else if (d.mode === 1) a.pad(t, ['G4', 'B4', 'D5'], 1.2, { vel: 0.8, cutoff: 900, attack: 0.25, release: 1, bus: 'sfx', wet: 0.5 });
+        else for (let i = 0; i < 26; i++) a.noise(t + i * 0.07 + Math.random() * 0.05, { dur: 0.02 + Math.random() * 0.02, filter: 'bandpass', freq: 2500 + Math.random() * 4000, q: 2, vel: 0.2 + Math.random() * 0.12, pan: p + (Math.random() - 0.5) * 0.5, bus: 'sfx', wet: 0.25 });
+        a.tick(t, { vel: 0.2 });
+      }, { gap: 0.25 });
+      a.on('neonShow', (a, d, t) => {
+        const p = pan(d.x);
+        if (d.type === 'crab') {
+          // Claws clacking.
+          for (let i = 0; i < 8; i++) { a.pop(t + i * 0.12, { freq: 900 + (i % 2) * 300, vel: 0.24, pan: p }); a.noise(t + i * 0.12, { dur: 0.03, filter: 'highpass', freq: 3500, vel: 0.12, pan: p, bus: 'sfx' }); }
+        } else if (d.type === 'run') {
+          // A starter's whistle-like fanfare and a whoosh.
+          a.whoosh(t, { dur: 0.6, freq: 600, freqEnd: 4000, vel: 0.12, pan: p });
+          ['D6', 'D6', 'A6', 'D7'].forEach((n, i) => a.lead(t + 0.1 + i * 0.13, n, i === 3 ? 0.5 : 0.1, { type: 'square', vel: 0.4, cutoff: 3500, bus: 'sfx', pan: p, wet: 0.3 }));
+        } else {
+          a.noise(t, { dur: 0.35, filter: 'bandpass', freq: 120, q: 8, vel: 0.5, pan: p, bus: 'sfx', wet: 0.1 });
+          [0, 2, 4, 5, 7].forEach((k, i) => a.pluck(t + 0.06 + i * 0.07, YO[k], 0.5, { type: 'square', vel: 0.24, bus: 'sfx', pan: p, wet: 0.3 }));
+        }
+      }, { gap: 0.2 });
+      a.on('sizzle', (a, d, t) => {
+        const p = pan(d.x);
+        a.noise(t, { dur: 1.1, filter: 'highpass', freq: 4500, attack: 0.05, vel: 0.32, pan: p, bus: 'sfx', wet: 0.1 });
+        for (let i = 0; i < 6; i++) a.noise(t + 0.05 + Math.random() * 0.8, { dur: 0.015, filter: 'highpass', freq: 6000, vel: 0.2, pan: p, bus: 'sfx', wet: 0.05 });
+        a.bell(t + 0.15, 'A6', 0.6, { vel: 0.07, bus: 'sfx', pan: p });
+        a.bell(t + 0.3, 'D7', 0.6, { vel: 0.06, bus: 'sfx', pan: p });
+      }, { gap: 0.3 });
+      a.on('boat', (a, d, t) => {
+        const p = pan(d.x);
+        // A soft two-tone horn and the putter of the little motor.
+        a.lead(t, 'A3', 0.45, { type: 'sawtooth', vel: d.user ? 0.32 : 0.18, cutoff: 900, bus: 'sfx', pan: p, wet: 0.4 });
+        a.lead(t + 0.5, 'D4', 0.7, { type: 'sawtooth', vel: d.user ? 0.3 : 0.16, cutoff: 900, bus: 'sfx', pan: p, wet: 0.4 });
+        for (let i = 0; i < 10; i++) a.thud(t + 0.2 + i * 0.13, { freq: 90, vel: (d.user ? 0.18 : 0.1) * (1 - i / 12), pan: p });
+      }, { gap: 0.4 });
+      a.on('shoot', (a, d, t) => { a.whoosh(t, { dur: 0.6, freq: 2000, freqEnd: 6500, q: 1.4, vel: 0.06, pan: pan(d.x), wet: 0.5 }); a.ding(t + 0.25, 'E7', { vel: 0.04, pan: pan(d.x) }); }, { gap: 0.3 });
+      a.on('ripple', (a, d, t) => { a.pop(t, { freq: 260 + Math.random() * 120, vel: 0.22, pan: pan(d.x) }); a.pop(t + 0.12, { freq: 380 + Math.random() * 120, vel: 0.1, pan: pan(d.x) }); }, { gap: 0.12 });
+      a.on('launch', (a, d, t) => {
+        const dur = Math.max(0.6, Math.min(2, d.dur || 1.4));
+        a.noise(t, { dur, filter: 'bandpass', freq: 700, freqEnd: 2600, q: 16, attack: dur * 0.85, vel: 0.42, pan: pan(d.x), bus: 'sfx', wet: 0.25 });
+      }, { gap: 0.25 });
+      a.on('burst', (a, d, t) => {
+        const p = pan(d.x);
+        a.boom(t, { vel: d.calm ? 0.18 : 0.32, pan: p });
+        const n = d.calm ? 4 : d.willow ? 18 : 10;
+        for (let i = 0; i < n; i++) a.noise(t + 0.25 + Math.random() * (d.willow ? 1.8 : 0.9), { dur: 0.02 + Math.random() * 0.03, filter: 'highpass',
+          freq: 3000 + Math.random() * 3000, vel: 0.08 + Math.random() * 0.1, pan: p + (Math.random() - 0.5) * 0.4, bus: 'sfx', wet: 0.2 });
+      }, { gap: 0.2 });
+    }
+  });
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

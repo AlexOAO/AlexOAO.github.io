@@ -1,0 +1,1830 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ASCII Mexico City at Night | Alex Li (李翔緯)</title>
+  <meta name="description" content="Mexico City on the Day of the Dead drawn entirely with coloured ASCII characters: Iztaccihuatl and a smoking Popocatepetl under the stars, the Torre Latinoamericana, the marble Palacio de Bellas Artes with its orange-gold tiled domes and the golden Angel of Independence on Paseo de la Reforma, with papel picado banners, candles, marigold petals and glowing ofrendas. Tap the Angel, the domes, the tower, the banners, the road, the sidewalk and the sky. Vanilla JS on a single canvas.">
+  <meta name="theme-color" content="#070818">
+  <link rel="icon" type="image/svg+xml" href="/assets/images/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Inter:wght@400;600;800&display=swap">
+  <style>
+    :root {
+      --bg: #0b0d1e;
+      --sky: #070818;
+      --text: #f4eefb;
+      --muted: #c3b6d8;
+      --accent: #ff9f1c;
+      --mono: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    }
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: var(--sky);
+      color: var(--text);
+      font-family: Inter, "Noto Sans TC", system-ui, sans-serif;
+    }
+    canvas {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100vh;
+      height: 100svh;
+      display: block;
+      touch-action: none; /* taps light things up, drags move the parallax and blow on the banners */
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      cursor: pointer;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px; height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+    .back {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      z-index: 2;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 159, 28, 0.45);
+      background: rgba(70, 22, 60, 0.42);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      backdrop-filter: blur(4px);
+      transition: background 0.2s, border-color 0.2s;
+    }
+    .back:hover, .back:focus-visible {
+      background: rgba(255, 159, 28, 0.24);
+      border-color: var(--accent);
+      outline: none;
+    }
+    .hud, .hint {
+      position: fixed;
+      z-index: 1;
+      bottom: 12px;
+      color: var(--muted);
+      opacity: 0.8;
+      font: 11px/1.4 var(--mono);
+      white-space: pre;
+      pointer-events: none;
+      max-width: calc(100% - 24px);
+      overflow: hidden;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    }
+    .hud { left: 12px; }
+    .hint {
+      right: 12px;
+      font-family: Inter, "Noto Sans TC", system-ui, sans-serif;
+    }
+    @media (max-width: 640px) {
+      .hud, .hint { font-size: 10px; }
+      .hint { bottom: 30px; } /* stack above the HUD on narrow screens */
+    }
+  </style>
+</head>
+<body>
+  <h1 class="sr-only">ASCII Mexico City at Night</h1>
+  <a class="back" href="./">← ASCII</a>
+  <canvas id="c" role="img" aria-label="Animated night view of Mexico City on the Day of the Dead drawn with coloured ASCII characters: a moon and stars over the volcanoes Iztaccihuatl and Popocatepetl, the Torre Latinoamericana with lit windows and a red beacon, the white marble Palacio de Bellas Artes with orange-gold tiled domes, the Angel of Independence with its golden winged statue on Paseo de la Reforma, traffic lights and cars on the boulevard, papel picado banners strung overhead, candles, marigold petals and two glowing ofrendas with sugar skulls, then the title Mexico City at Night; tapping the landmarks, banners, road, sidewalk and sky each starts a small show"></canvas>
+  <div class="hud" id="hud" aria-hidden="true"></div>
+  <div class="hint" id="hint"></div>
+
+<script src="ascii-audio.js"></script>
+<script>
+(() => {
+  'use strict';
+
+  // ---------- Timeline (seconds of scene time, one 24 s loop) ----------
+  const T = {
+    MOON: 0.3,
+    VOLC: 0.7, VOLC_DUR: 1.6,          // Iztaccihuatl, then Popocatepetl
+    FAR: 1.4,
+    CITY: 2.0, CITY_DUR: 1.8,          // low city blocks and the boulevard
+    TORRE: 3.6, TORRE_DUR: 2.4,        // Torre Latinoamericana, bottom -> antenna
+    BA: 6.0, BA_DUR: 2.8,              // Palacio de Bellas Artes, facade -> domes
+    ANGEL: 8.8, ANGEL_DUR: 2.4,        // Angel of Independence, steps -> golden statue
+    LIGHTS: 11.2,                      // floodlights warm up, lamps and traffic lights switch on
+    PICADO: 11.6, PICADO_DUR: 1.8,     // papel picado banners hang out along the string
+    CANDLE: 12.6, CANDLE_DUR: 1.6,     // candles and ofrendas light up
+    REFL: 13.4,                        // reflections on the wet boulevard
+    TITLE: 15.4,                       // "MEXICO CITY", then " AT NIGHT"
+    HOLD: 18.4,
+    FADE: 21.0, FADE_DUR: 2.4, END: 24.0
+  };
+  const PHASES = [[0, 'sky', '天空'], [T.VOLC, 'volcanoes', '火山'], [T.CITY, 'city', '市區'],
+    [T.TORRE, 'torre latinoamericana', '拉丁美洲塔'], [T.BA, 'bellas artes', '藝術宮'], [T.ANGEL, 'angel', '獨立天使'],
+    [T.LIGHTS, 'lights', '點燈'], [T.PICADO, 'papel picado', '剪紙彩旗'], [T.CANDLE, 'ofrendas', '祭壇燭光'],
+    [T.REFL, 'reflections', '倒影'], [T.TITLE, 'title', '標題'], [T.HOLD, 'hold', '停留'], [T.FADE, 'fade', '淡出']];
+  const TITLE_A = 'MEXICO CITY', TITLE_B = ' AT NIGHT';
+  const TA_STEP = 0.13, TB_START = T.TITLE + 1.7, TB_STEP = 0.11;
+
+  const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const T_START = reduced ? T.HOLD + 0.5 : 0;   // reduced motion: open (and stay) on the finished night view
+  const RES = 0.45;                             // seconds a cell spends as scrambled glyphs before it resolves
+  const MONO = 'Menlo, Consolas, "DejaVu Sans Mono", monospace';
+  // Tap shows (seconds of the free-running clock).
+  const TOR_SHOW = reduced ? 6 : 4.6, BA_SHOW = reduced ? 6 : 4.2, ANG_SHOW = reduced ? 6.5 : 4.8, PUFF_SHOW = reduced ? 7 : 5.5;
+  const GUST_LIFE = reduced ? 4 : 3.2;
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  // Stateless integer hash -> [0, 1).
+  function hash2(a, b) {
+    let h = Math.imul(a ^ Math.imul(b, 0x9E3779B1), 0x85EBCA6B);
+    h ^= h >>> 13; h = Math.imul(h, 0xC2B2AE35); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const smooth = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+  // Envelope of a tap show: quick rise, hold, a one-second release at the end.
+  const env = (a, D) => a < 0 || a > D ? 0 : smooth(a / 0.3) * (1 - smooth((a - D + 1) / 1));
+  // Smooth 2D value noise from the hash lattice.
+  function vnoise(x, y) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    let fx = x - xi, fy = y - yi;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+    return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
+  }
+
+  // ---------- Characters & colours ----------
+  const CH = [];
+  const ci = s => { let i = CH.indexOf(s); if (i < 0) { CH.push(s); i = CH.length - 1; } return i; };
+  const C_SP = ci(' '); // occluder: hides what is behind, never drawn
+  const C_SL = ci('/'), C_BS = ci('\\'), C_X = ci('X'), C_BAR = ci('|'), C_HASH = ci('#'), C_EQ = ci('='),
+        C_US = ci('_'), C_DASH = ci('-'), C_DOT = ci('.'), C_STAR = ci('*'), C_PLUS = ci('+'), C_o = ci('o'),
+        C_COLON = ci(':'), C_LB = ci('['), C_RB = ci(']'), C_CARET = ci('^'), C_AT = ci('@'), C_TILDE = ci('~'),
+        C_i = ci('i'), C_LP = ci('('), C_RP = ci(')'), C_Q = ci("'"), C_COMMA = ci(','), C_O = ci('O'), C_Y = ci('Y'),
+        C_v = ci('v'), C_EXCL = ci('!'), C_MAC = ci('\u00af');
+  const SCR = [...'01#$%&*+=?@<>/\\:;'].map(ci);   // scrambled glyphs a cell shows before it resolves
+  const STAR_G = [C_DOT, C_DOT, C_Q, C_PLUS, C_DOT, C_STAR];
+  const letter = s => ci(s);
+
+  const LEVELS = 16;
+  const PAL = [];
+  const pal = (r, g, b) => { PAL.push([r, g, b]); return PAL.length - 1; };
+  const P_WHITE = pal(255, 255, 255), P_SCR = pal(120, 255, 210), P_STAR = pal(204, 200, 255);
+  const P_MOON = pal(255, 232, 186), P_MOON_D = pal(170, 158, 150);
+  const P_VOLC = pal(96, 98, 158), P_VOLC_E = pal(120, 130, 196), P_SNOW = pal(206, 218, 255), P_SMOKE = pal(156, 146, 180);
+  const P_LAVA = pal(255, 110, 46), P_LAVA_HI = pal(255, 186, 96);
+  const P_FAR = pal(74, 80, 142), P_FAR_LIT = pal(255, 190, 120), P_RED = pal(255, 48, 56);
+  const P_BLD = pal(98, 100, 160), P_WOFF = pal(68, 70, 118);
+  const P_WIN = [pal(255, 200, 110), pal(255, 228, 182), pal(160, 205, 255), pal(255, 158, 92)];
+  // Torre Latinoamericana: blue-grey glass curtain wall
+  const P_TOR = pal(130, 160, 220), P_TOR_M = pal(84, 104, 160), P_TOR_W = pal(186, 220, 255), P_TOR_C = pal(226, 238, 255);
+  // Bellas Artes: floodlit Carrara marble, orange / yellow / gold tiles, warm doorways
+  const P_MARB = pal(246, 234, 212), P_MARB_D = pal(176, 164, 156), P_DOOR = pal(255, 188, 96);
+  const P_TILE_O = pal(255, 138, 36), P_TILE_Y = pal(255, 198, 56), P_TILE_G = pal(255, 232, 140), P_RIB = pal(255, 242, 214);
+  const TILE_CYC = [P_TILE_O, P_TILE_Y, P_TILE_G];
+  // Angel of Independence: cream column, gilded statue and garlands, bronze corner figures
+  const P_COL = pal(244, 230, 200), P_COL_D = pal(168, 156, 140), P_GOLD = pal(255, 196, 70), P_GOLD_HI = pal(255, 236, 150), P_BRZ = pal(186, 136, 80);
+  // Street
+  const P_ROAD = pal(84, 86, 120), P_ROAD_D = pal(66, 68, 104), P_CURB = pal(122, 120, 150), P_POST = pal(96, 100, 136);
+  const P_LAMP = pal(255, 204, 128), P_TL = [pal(255, 52, 52), pal(255, 178, 40), pal(70, 255, 150)], P_TL_OFF = pal(70, 70, 92);
+  const P_CAR_W = pal(255, 244, 220), P_CAR_R = pal(255, 58, 60), P_CARB = [pal(96, 100, 136), pal(130, 80, 90), pal(80, 110, 140)];
+  const P_TAXI = pal(255, 104, 176), P_TAXI_W = pal(244, 240, 255);
+  // Dia de Muertos
+  const PIC = [pal(255, 62, 170), pal(255, 140, 36), pal(255, 222, 60), pal(130, 232, 80), pal(56, 212, 232), pal(176, 104, 255), pal(255, 70, 84)];
+  const P_STRING = pal(160, 150, 180), P_CUT = pal(255, 246, 232);
+  const P_MARI = pal(255, 146, 26), P_MARI_Y = pal(255, 204, 58), P_WAX = pal(246, 234, 208);
+  const P_FLAME = pal(255, 182, 80), P_FLAME_HI = pal(255, 230, 160);
+  const P_OFR = pal(176, 96, 168), P_OFR_B = pal(150, 90, 70), P_SKULL = pal(246, 240, 252), P_SKULL_E = pal(80, 224, 236), P_SKULL_M = pal(255, 92, 182);
+  const P_BEAM = pal(206, 222, 255), P_ROCKET = pal(255, 225, 170);
+
+  // Colour strings cached per (palette entry, brightness level).
+  const NCOLOR = PAL.length * LEVELS;
+  const COLSTR = new Array(NCOLOR);
+  PAL.forEach(([r, g, b], p) => {
+    for (let l = 0; l < LEVELS; l++) {
+      // Top levels overshoot 1 and wash toward white, so lit characters read as glowing.
+      const m = 0.18 + 1.12 * l / (LEVELS - 1), w = Math.max(0, m - 1) * 170;
+      const lift = v => Math.min(255, v * m + w) | 0;
+      COLSTR[p * LEVELS + l] = `rgb(${lift(r)},${lift(g)},${lift(b)})`;
+    }
+  });
+
+  // ---------- Canvas, grid, layout ----------
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const hudEl = document.getElementById('hud');
+  const hintEl = document.getElementById('hint');
+
+  let W = 0, H = 0, fs = 10, cw = 6, ch = 11, cols = 0, rows = 0, hr = 0, yH = 0;
+  let cellFont = '', bgGrad = null;
+  let stampA, cchar, ccol, ckind, clb, touched, order, nT = 0, stamp = 0;
+  const counts = new Uint32Array(NCOLOR);
+  let needResize = true, dirty = true;
+  let Sw = 0, sx0 = 0;
+  const U = u => sx0 + u * Sw;               // stage fraction -> px
+  const colU = u => Math.round(U(u) / cw);
+  // Landmark geometry (cells)
+  let kcT = 0, kcB = 0, kcA = 0, torTipR = 0, angHeadR = 0, crC = 0, crR = 0, volc0 = 0, volc1 = 0;
+  let rRoadB = 0, rS0 = 0, rStr0 = 0, strSag = 0, titleYc = 0, laneRows = [], laneDir = [];
+  let moonX = 0, moonY = 0, moonR = 0;
+  let volTop = null;                        // top row of the volcano ridge per column (layer 0)
+  // Sprites: every static cell of the scene, with its build time and colour group.
+  const HIT_OFF = 8;
+  let nS = 0, nBack = 0, sC, sR, sCh, sP, sB, sT0, sL, sG, sY, sX, sF;
+  let nSolid = 0;
+  let stars = [], flags = [], candC = [], candAmb = [];
+  let hitTop = [], hitBot = [];
+  const H_TOR = 1, H_BA = 2, H_ANG = 3;
+
+  const G_STATIC = 0, G_WIN = 1, G_TOR = 2, G_BA = 3, G_ANG = 4, G_VOLC = 5, G_LAMP = 6, G_TL = 7,
+        G_CANDLE = 8, G_OFR = 9, G_BEACON = 10;
+  const F_HALO = 1, F_EDGE = 2, F_TILE = 4, F_ARCH = 8, F_GOLD = 16, F_WING = 32, F_CRATER = 64, F_FLAME = 128;
+
+  function resize() {
+    needResize = false;
+    W = canvas.clientWidth || innerWidth;
+    H = canvas.clientHeight || innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    fs = clamp(Math.round(Math.min(W, H) / 90), 7, 13);
+    cellFont = `${fs}px ${MONO}`;
+    ctx.font = cellFont;
+    cw = ctx.measureText('M').width || fs * 0.6;
+    ch = Math.round(fs * 1.15);
+    cols = Math.ceil(W / cw);
+    rows = Math.ceil(H / ch);
+    hr = Math.round(H * (W / H > 1.2 ? 0.6 : W / H > 0.75 ? 0.56 : 0.52) / ch);
+    yH = hr * ch;
+    Sw = Math.min(W, yH * 2.9);
+    sx0 = (W - Sw) / 2;
+    const n = cols * rows;
+    stampA = new Uint32Array(n);
+    cchar = new Uint8Array(n); ccol = new Uint16Array(n); ckind = new Uint8Array(n); clb = new Float32Array(n);
+    touched = new Int32Array(n); order = new Int32Array(n); stamp = 0;
+
+    bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+    const hf = yH / H;
+    bgGrad.addColorStop(0, '#04051a');
+    bgGrad.addColorStop(hf * 0.55, '#0c0a2c');
+    bgGrad.addColorStop(hf * 0.97, '#2e1530');   // warm marigold-and-candle glow over the city
+    bgGrad.addColorStop(Math.min(1, hf + 0.02), '#0b0b20');
+    bgGrad.addColorStop(1, '#05040e');
+
+    makeHalos();
+    buildScene();
+    dirty = true;
+  }
+
+  // Boundary character from how far the edge moves sideways per row going up.
+  function edgeChar(delta, s) {
+    const a = Math.abs(delta);
+    if (a > 1.9) return C_US;
+    if (s === 0 || a < 0.35) return C_BAR;
+    return s * delta > 0 ? C_SL : C_BS;
+  }
+
+  // ---------- Scene construction ----------
+  let A = null;
+  function add(L, col, row, chr, p, b, t0, g, y, x, f, h) {
+    if (col < -HIT_OFF + 2 || col >= cols + HIT_OFF - 2 || row < 0 || row >= rows) return;
+    A.c.push(col); A.r.push(row); A.ch.push(chr); A.p.push(p); A.b.push(b); A.t0.push(t0);
+    A.l.push(L); A.g.push(g || 0); A.y.push(y || 0); A.x.push(x || 0); A.f.push(f || 0); A.h.push(h || 0);
+  }
+
+  let uT = 0, uB = 0, uA = 0, hTo = 0, baW = 0, hBD = 0, hA = 0;
+  function buildScene() {
+    A = { c: [], r: [], ch: [], p: [], b: [], t0: [], l: [], g: [], y: [], x: [], f: [], h: [] };
+    const wide = W / H > 1.2, tall = W / H < 0.75;
+    uT = wide ? 0.13 : tall ? 0.115 : 0.12;
+    uB = wide ? 0.44 : tall ? 0.5 : 0.47;
+    uA = wide ? 0.8 : tall ? 0.875 : 0.85;
+    kcT = colU(uT); kcB = colU(uB); kcA = colU(uA);
+    hTo = yH * (wide ? 0.8 : tall ? 0.64 : 0.72);
+    baW = Sw * (wide ? 0.34 : tall ? 0.54 : 0.42);
+    hBD = baW / 1.9 * (tall ? 1.45 : wide ? 1 : 1.15);
+    hA = yH * (wide ? 0.6 : tall ? 0.52 : 0.56);
+    // The boulevard and the front sidewalk.
+    const nRoad = Math.max(6, Math.round((rows - hr) * (tall ? 0.26 : 0.3)));
+    rRoadB = hr + nRoad;
+    rS0 = rRoadB + 1;
+    laneRows = [0.14, 0.36, 0.66, 0.88].map(f => hr + 1 + Math.round((nRoad - 1) * f));
+    laneDir = [-1, -1, 1, 1];
+    const yTop = (rS0 + 5) * ch;
+    titleYc = yTop + (H - yTop) * (tall ? 0.28 : 0.4);
+    rStr0 = Math.ceil(50 / ch);
+    strSag = tall ? 2 : 3;
+    moonX = U(wide ? 0.6 : 0.62); moonY = H * (wide ? 0.27 : 0.19); moonR = Math.max(ch * 2.2, Math.min(W, H) * 0.045);
+
+    buildMoon();
+    buildVolcanoes();
+    buildFar();
+    buildCity();
+    const i0 = A.c.length;
+    buildTorre();
+    buildBA();
+    buildAngel();
+    silhouette(i0);
+    buildStreetBack();
+    nBack = A.c.length;
+    buildStreet();
+    buildOfrendas();
+
+    nS = A.c.length;
+    sC = Int16Array.from(A.c); sR = Int16Array.from(A.r); sCh = Uint8Array.from(A.ch); sP = Uint16Array.from(A.p);
+    sB = Float32Array.from(A.b); sT0 = Float32Array.from(A.t0); sL = Uint8Array.from(A.l); sG = Uint8Array.from(A.g);
+    sY = Float32Array.from(A.y); sX = Float32Array.from(A.x); sF = Uint8Array.from(A.f);
+    nSolid = 0;
+    for (let i = 0; i < nS; i++) if (sCh[i] !== C_SP && sC[i] >= 0 && sC[i] < cols) nSolid++;
+    // Hit areas: top and bottom row of each tappable landmark per column.
+    hitTop = []; hitBot = [];
+    for (let k = 0; k <= 3; k++) { hitTop.push(new Int16Array(cols + 2 * HIT_OFF).fill(32767)); hitBot.push(new Int16Array(cols + 2 * HIT_OFF).fill(-1)); }
+    for (let i = 0; i < nS; i++) {
+      const h = A.h[i];
+      if (!h || sCh[i] === C_SP) continue;
+      const k = sC[i] + HIT_OFF;
+      if (k < 0 || k >= cols + 2 * HIT_OFF) continue;
+      if (sR[i] < hitTop[h][k]) hitTop[h][k] = sR[i];
+      if (sR[i] > hitBot[h][k]) hitBot[h][k] = sR[i];
+    }
+    A = null;
+
+    // Stars only in open sky, well above the skyline.
+    const r2 = mulberry32(7);
+    stars = [];
+    const ns = Math.round(cols * hr * 0.012);
+    for (let i = 0; i < ns; i++) {
+      const c = (r2() * cols) | 0, r = (r2() * (hr * 0.6)) | 0;
+      if (Math.hypot((c + 0.5) * cw - moonX, (r + 0.5) * ch - moonY) < moonR * 1.6) continue;
+      stars.push({ c, r, g: STAR_G[(r2() * STAR_G.length) | 0], ph: r2() * 6.283, sp: 0.5 + r2() * 1.8, b: 0.3 + 0.5 * r2() });
+    }
+    buildFlags();
+    buildCars();
+  }
+
+  // Full moon at a moderate brightness, with darker maria.
+  function buildMoon() {
+    const c0 = Math.floor((moonX - moonR) / cw) - 1, c1 = Math.ceil((moonX + moonR) / cw) + 1;
+    const r0 = Math.floor((moonY - moonR) / ch) - 1, r1 = Math.ceil((moonY + moonR) / ch) + 1;
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const dx = (c + 0.5) * cw - moonX, dy = (r + 0.5) * ch - moonY, d = Math.hypot(dx, dy);
+      if (d > moonR) continue;
+      const q = d / moonR;
+      const t0 = T.MOON + q * 0.8 + hash2(c, r) * 0.15;
+      const mare = vnoise(dx / moonR * 2.2 + 5, dy / moonR * 2.2 + 3) > 0.6;
+      if (q > 0.84) add(0, c, r, C_o, P_MOON, 0.5, t0, G_STATIC);
+      else add(0, c, r, mare ? C_o : C_AT, mare ? P_MOON_D : P_MOON, mare ? 0.5 : 0.54 + 0.06 * (1 - q), t0, G_STATIC);
+    }
+  }
+
+  // ---------- Volcanoes: Iztaccihuatl (the sleeping woman) and the cone of Popocatepetl ----------
+  const gau = (s, m, w) => Math.exp(-(((s - m) / w) ** 2));
+  // Iztaccihuatl: one long, gently undulating snowy ridge, head on the north (left), the broad chest
+  // highest in the middle, knees toward Popo, tapering at both ends.
+  const iztaP = s => {
+    s = clamp(s, 0, 1);
+    const bumps = 0.7 + 0.14 * gau(s, 0.17, 0.07) + 0.3 * gau(s, 0.47, 0.11) + 0.16 * gau(s, 0.73, 0.07);
+    return Math.pow(Math.sin(Math.PI * s), 0.42) * bumps / 1.02;
+  };
+  // A smooth outline: "'" '-' '.' '_' by where the line crosses the cell (no stair steps), '/' '\' only
+  // where it climbs fast, a bright snow cap with gullies, and a calm unlit body (filled on the canvas).
+  let volShapes = [];
+  function mountain(prof, cA, cB, hPx, t0, dur, cap, crater) {
+    const n = cB - cA, hR = hPx / ch;
+    const hAt = c => prof((c - cA) / n) * hR;
+    const shape = { prof, cA, cB, hR, xs: [], tops: [], edges: [] };
+    volShapes.push(shape);
+    const rSnow = hr - hR * (1 - cap);              // rows above this line carry snow
+    for (let c = cA; c <= cB; c++) {
+      const h = hAt(c);
+      if (h < 0.45) continue;
+      const yTop = hr - h, r0 = Math.floor(yTop), fr = yTop - r0;
+      const sl = hAt(c + 0.5) - hAt(c - 0.5), as = Math.abs(sl);
+      const s = (c - cA) / n, tc = t0 + Math.abs(s - 0.5) * dur * 0.6;
+      const isCr = crater && Math.abs(s - 0.5) * n <= crater;
+      let chr = as > 0.85 ? (sl > 0 ? C_SL : C_BS) : fr < 0.25 ? C_Q : fr < 0.5 ? C_DASH : fr < 0.75 ? C_DOT : C_US;
+      if (isCr) chr = C_US;
+      const snowy = r0 < rSnow + 0.5;
+      add(0, c, r0, chr, snowy ? P_SNOW : P_VOLC_E, snowy ? 0.72 : 0.5, tc, G_VOLC, 0, 0, isCr ? F_CRATER : 0);
+      if (c >= 0 && c < cols) volTop[c] = Math.min(volTop[c], r0);
+      // Snow cap: solid down to a ragged edge, a few fingers reaching further down the gullies.
+      const hh = hash2(c, 9), finger = hash2(c, 17) < 0.3 ? 1 + Math.floor(hash2(c, 23) * 3) : 0;
+      const edgeY = rSnow + 0.9 * Math.sin(c * 0.55 + 1.3) + 0.5 * Math.sin(c * 1.7), edge = Math.round(edgeY - 0.5), gully = hash2(c, 31) < 0.16;
+      // The cap itself is a pale fill on the canvas (see drawVolcBodies); cells only add gullies and fingers.
+      shape.xs.push(c); shape.tops.push(yTop + 0.45); shape.edges.push(Math.max(yTop + 0.45, edgeY));
+      for (let r = r0 + 1; r < hr; r++) {
+        const k = r - r0, tj = tc + k / Math.max(1, hr - r0) * dur * 0.4 + hash2(c * 3, r) * 0.1;
+        if (r <= edge) add(0, c, r, gully && r >= edge - 2 ? C_BAR : C_SP, P_VOLC_E, 0.42, tj, G_VOLC);
+        else if (r <= edge + finger) add(0, c, r, r === edge + finger ? C_Q : C_COLON, P_SNOW, 0.42, tj, G_VOLC);
+        else add(0, c, r, C_SP, 0, 0, tj, G_VOLC);
+      }
+    }
+  }
+  // The unlit bodies: one calm dark-blue fill under each outline.
+  function drawVolcBodies(alpha) {
+    const a = alpha * (reduced ? 1 : smooth((t - T.VOLC) / T.VOLC_DUR));
+    if (a <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = a;
+    const ox = SH[0] * cw;
+    for (const v of volShapes) {
+      const n = v.cB - v.cA;
+      ctx.beginPath();
+      ctx.moveTo(ox + (v.cA + 0.5) * cw, yH);
+      for (let c = v.cA; c <= v.cB; c += 0.25) ctx.lineTo(ox + (c + 0.5) * cw, yH - Math.max(0, v.prof((c - v.cA) / n) * v.hR - 0.45) * ch);
+      ctx.lineTo(ox + (v.cB + 0.5) * cw, yH);
+      ctx.closePath();
+      const g = ctx.createLinearGradient(0, yH - v.hR * ch, 0, yH);
+      g.addColorStop(0, '#171c48'); g.addColorStop(1, '#0f1333');
+      ctx.fillStyle = g;
+      ctx.fill();
+      // Snow cap: from the outline down to its ragged lower edge.
+      const nx = v.xs.length;
+      if (!nx) continue;
+      ctx.beginPath();
+      for (let k = 0; k < nx; k++) ctx[k ? 'lineTo' : 'moveTo'](ox + (v.xs[k] + 0.5) * cw, v.tops[k] * ch);
+      for (let k = nx - 1; k >= 0; k--) ctx.lineTo(ox + (v.xs[k] + 0.5) * cw, v.edges[k] * ch);
+      ctx.closePath();
+      const sg = ctx.createLinearGradient(0, yH - v.hR * ch, 0, yH - v.hR * ch * 0.6);
+      sg.addColorStop(0, 'rgba(214,222,255,0.62)'); sg.addColorStop(1, 'rgba(170,182,236,0.4)');
+      ctx.fillStyle = sg;
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  // Popocatepetl: a symmetric cone with gently concave flanks and a small flat crater rim.
+  const popoP = s => Math.min(0.95, Math.pow(Math.max(0, 1 - Math.abs(s - 0.5) * 2), 1.35));
+  function buildVolcanoes() {
+    const wide = W / H > 1.2, tall = W / H < 0.75;
+    volTop = new Int16Array(cols).fill(hr);
+    volShapes = [];
+    const iA = colU(tall ? -0.04 : wide ? 0.595 : 0.55), iB = colU(tall ? 0.4 : wide ? 0.87 : 0.84);
+    mountain(iztaP, iA, iB, yH * (tall ? 0.21 : 0.24), T.VOLC, T.VOLC_DUR * 0.7, 0.3, 0);
+    const hP = yH * (tall ? 0.37 : 0.38), pc = colU(tall ? 0.68 : wide ? 0.935 : 0.92), hwP = Math.round(hP * (tall ? 1.15 : 1.5) / cw);
+    mountain(popoP, pc - hwP, pc + hwP, hP, T.VOLC + 0.6, T.VOLC_DUR * 0.8, 0.26, 1.2);
+    crC = pc; crR = volTop[clamp(pc, 0, cols - 1)];
+    volc0 = Math.min(iA, pc - hwP); volc1 = Math.max(iB, pc + hwP);
+  }
+
+  // Distant skyline: hazy dotted blocks, low so the volcanoes stand clear.
+  function buildFar() {
+    const r = mulberry32(77);
+    let c = 0;
+    while (c < cols) {
+      const w = 3 + ((r() * 6) | 0), xf = c / cols;
+      const inV = c >= volc0 - 2 && c <= volc1;
+      let h = (inV ? 0.015 + 0.025 * r() : 0.03 + 0.07 * r()) * yH;
+      const tower = r() < 0.1 && !inV;
+      if (tower) h = (0.13 + 0.08 * r()) * yH;
+      const top = hr - 1 - Math.max(1, Math.round(h / ch));
+      for (let x = c; x < Math.min(cols, c + w); x++) {
+        const t0 = T.FAR + xf * 1.2 + hash2(x, 3) * 0.2;
+        for (let y = top; y < hr; y++) {
+          if (y === top) { add(0, x, y, x === c || x === c + w - 1 ? C_DOT : C_COLON, P_FAR, 0.32, t0, G_STATIC); continue; }
+          const hh = hash2(x * 5, y);
+          if (inV) { add(0, x, y, hh < 0.06 ? C_DOT : C_SP, P_FAR_LIT, 0.45, t0, G_STATIC); continue; }
+          if (hh < 0.05) add(0, x, y, C_DOT, P_FAR_LIT, 0.55, t0 + 1, G_STATIC);
+          else add(0, x, y, hh < 0.2 ? C_DOT : hh < 0.27 ? C_COLON : C_SP, P_FAR, 0.22, t0, G_STATIC);
+        }
+      }
+      if (tower && c + (w >> 1) < cols) add(0, c + (w >> 1), top - 1, C_DOT, P_RED, 0.8, T.FAR + 1.5, G_BEACON, 0, 0, F_HALO);
+      c += w + (r() < 0.3 ? 1 : 0);
+    }
+  }
+
+  // Low city blocks with window grids and rooftop water tanks.
+  function buildCity() {
+    const r = mulberry32(2024);
+    const base = Math.max(5, Math.round(cols / 22));
+    const PAT = [C_EQ, C_HASH, C_COLON, C_EQ];
+    let c = -1;
+    while (c < cols) {
+      const w = Math.max(4, Math.round(base * (0.7 + 0.8 * r())));
+      const xf = (c + w / 2) / cols;
+      let h = (0.05 + 0.08 * r()) * yH;
+      if (xf < 0.05 || xf > 0.95) h = (0.12 + 0.08 * r()) * yH;
+      if (c + w >= volc0 && c <= volc1) h = Math.min(h, (0.04 + 0.03 * r()) * yH);
+      const top = hr - 1 - Math.max(3, Math.round(h / ch));
+      const pat = PAT[(r() * PAT.length) | 0], winP = (r() * P_WIN.length) | 0;
+      const c1 = c + w - 1;
+      const tx = T.CITY + clamp(xf, 0, 1) * T.CITY_DUR;
+      for (let x = c; x <= c1; x++) {
+        for (let y = top; y < hr; y++) {
+          const t0 = tx + (hr - 1 - y) / Math.max(1, hr - top) * 0.6 + hash2(x, y) * 0.1;
+          if (y === top) { add(1, x, y, x === c || x === c1 ? C_DOT : C_US, P_BLD, 0.44, t0, G_STATIC); continue; }
+          if (x === c || x === c1) { add(1, x, y, C_BAR, P_BLD, 0.38, t0, G_STATIC); continue; }
+          const win = (x - c) % 2 === 1 && (y - top) % 2 === 0 && y < hr - 1;
+          if (win) {
+            const hh = hash2(x * 13 + 7, y);
+            add(1, x, y, pat, P_WIN[(winP + (hh < 0.15 ? 1 : 0)) % P_WIN.length], 0.72, t0, G_WIN, 0, hh < 0.6 ? t0 + 0.4 + hash2(y, x * 3) * 4 : -1);
+          } else add(1, x, y, C_SP, 0, 0, t0, G_STATIC);
+        }
+      }
+      // Rooftop water tanks (tinacos), a Mexico City roofline detail.
+      if (r() < 0.55 && w > 4) {
+        const tx0 = c + 1 + ((r() * (w - 3)) | 0);
+        add(1, tx0, top - 1, C_LB, P_BLD, 0.4, tx + 0.6, G_STATIC);
+        add(1, tx0 + 1, top - 1, C_RB, P_BLD, 0.4, tx + 0.6, G_STATIC);
+      }
+      c += w + (r() < 0.3 ? 1 : -1);
+    }
+  }
+
+  // ---------- Torre Latinoamericana: glass shaft, two setbacks, lattice antenna, red beacon ----------
+  function buildTorre() {
+    const cx = kcT, nR = Math.max(14, Math.round(hTo / ch));
+    const hwB = Math.max(3, Math.round(hTo * 0.78 / 4.7 / 2 / cw));
+    let tip = hr - 1;
+    for (let k = 0; k < nR; k++) {
+      const r = hr - 1 - k, yM = (k + 0.5) / nR;
+      tip = r;
+      const t0 = T.TORRE + yM * T.TORRE_DUR * 0.95;
+      const A1 = (d, chr, p, b, g, x, f) => add(1, cx + d, r, chr, p, b, t0 + hash2(d + 40, r) * 0.08, g, yM, x, f, H_TOR);
+      if (yM < 0.78) {
+        const hw = hwB, crown = yM + 1 / nR >= 0.78;
+        for (let d = -hw; d <= hw; d++) {
+          const ad = Math.abs(d);
+          if (ad === hw) { A1(d, C_BAR, P_TOR, 0.66, G_TOR, 0, F_EDGE); continue; }
+          if (k === 0) { A1(d, C_EQ, P_DOOR, 0.7, G_TOR); continue; }                 // lit lobby
+          if (crown) { A1(d, C_EQ, P_TOR_C, 0.72, G_TOR); continue; }                  // lit band under the setback
+          if ((d + hw) % 2 === 0) { A1(d, C_BAR, P_TOR_M, 0.4, G_TOR); continue; }    // aluminium mullions
+          const hh = hash2(cx * 7 + d, r);
+          A1(d, C_EQ, hh < 0.16 ? P_WIN[0] : P_TOR_W, 0.7, G_WIN, hh < 0.72 ? T.LIGHTS - 0.6 + hash2(r, d + 9) * 1.6 : -1, F_EDGE);
+        }
+      } else if (yM < 0.865) {
+        const hw = Math.max(1, hwB - (yM < 0.825 ? 1 : 2));
+        for (let d = -hw; d <= hw; d++) {
+          const ad = Math.abs(d);
+          if (ad === hw) A1(d, yM < 0.825 ? C_BAR : (d < 0 ? C_LB : C_RB), P_TOR, 0.7, G_TOR, 0, F_EDGE);
+          else A1(d, yM < 0.825 ? C_HASH : C_EQ, P_TOR_C, 0.62, G_TOR);
+        }
+      } else if (yM < 0.93) {
+        A1(-1, C_LB, P_TOR_M, 0.55, G_TOR); A1(0, k % 2 ? C_X : C_PLUS, P_TOR, 0.6, G_TOR); A1(1, C_RB, P_TOR_M, 0.55, G_TOR);
+      } else A1(0, k % 3 === 0 ? C_PLUS : C_BAR, P_TOR, 0.62, G_TOR);
+    }
+    torTipR = tip - 1;
+    add(1, cx, torTipR, C_STAR, P_RED, 1, T.TORRE + T.TORRE_DUR, G_BEACON, 1, 0, F_HALO, H_TOR);
+  }
+
+  // ---------- Palacio de Bellas Artes ----------
+  // Small arch: '/---\' on top, '|' sides, a warm lit doorway inside.
+  function arch(put1, d0, aw, rTop, rBot, glow) {
+    for (let r = rTop; r <= rBot; r++) for (let i = 0; i < aw; i++) {
+      const d = d0 + i, edge = i === 0 || i === aw - 1;
+      if (r === rTop) put1(d, r, i === 0 ? C_SL : i === aw - 1 ? C_BS : C_DASH, P_MARB, 0.72, 0);
+      else if (edge) put1(d, r, C_BAR, P_MARB, 0.7, 0);
+      else put1(d, r, C_COLON, P_DOOR, glow, F_ARCH);
+    }
+  }
+  function buildBA() {
+    const cx = kcB, hw = Math.max(12, Math.round(baW / 2 / cw));
+    const nDome = Math.max(11, Math.round(hBD / ch));
+    const nF = Math.max(5, Math.round(nDome * 0.38));
+    const rTopF = hr - nF;                       // cornice row
+    const wp = Math.max(3, Math.round(hw * 0.16));
+    const wc = Math.max(4, Math.round(hw * 0.24));
+    const R = nDome - nF;
+    const tOf = (r, d) => T.BA + T.BA_DUR * (0.8 * (hr - 1 - r) / nDome + 0.1 * Math.abs(d) / hw) + hash2(cx + d, r) * 0.08;
+    const P1 = (d, r, chr, p, b, f) => add(1, cx + d, r, chr, p, b, tOf(r, d), G_BA, (hr - 1 - r) / nDome, d / hw, f || 0, H_BA);
+    // Facade
+    const aw = Math.max(3, Math.floor((2 * wc - 3) / 3)), aSpan = 3 * aw + 2, a0 = -Math.floor(aSpan / 2);
+    const archTop = rTopF + 2;
+    for (let r = hr - 1; r >= rTopF; r--) for (let d = -hw; d <= hw; d++) {
+      const ad = Math.abs(d);
+      if (r === hr - 1) { P1(d, r, ad <= wc + 1 ? C_EQ : C_US, ad <= wc + 1 ? P_MARB : P_MARB_D, ad <= wc + 1 ? 0.6 : 0.46); continue; }
+      if (r === rTopF) { P1(d, r, C_EQ, P_MARB, 0.76); continue; }
+      if (ad === hw || ad === hw - wp || ad === wc) { P1(d, r, C_BAR, P_MARB, 0.72); continue; }
+      if (ad < wc) {
+        // Central pavilion: frieze over the three arched portals.
+        if (r === rTopF + 1) { P1(d, r, C_DASH, P_MARB, 0.55); continue; }
+        if (d < a0 || d >= a0 + aSpan) { P1(d, r, C_BAR, P_MARB, 0.6); continue; }
+        if (r >= archTop) continue;        // filled by arch() below
+        P1(d, r, C_SP, 0, 0);
+        continue;
+      }
+      if (ad > hw - wp) continue;         // corner pavilions: filled below
+      // Wings: pilasters with tall windows between, a base course at the bottom.
+      if (r === hr - 2) { P1(d, r, C_US, P_MARB_D, 0.5); continue; }
+      if (r === rTopF + 1) { P1(d, r, C_DASH, P_MARB_D, 0.5); continue; }
+      const m = (ad - wc) % 3;
+      if (m === 0) P1(d, r, C_BAR, P_MARB, 0.6);
+      else if (r === rTopF + 2) P1(d, r, (m === 1) === (d > 0) ? C_LP : C_RP, P_MARB, 0.55);
+      else P1(d, r, C_COLON, P_DOOR, 0.36, F_ARCH);
+    }
+    for (let k = 0; k < 3; k++) arch(P1, a0 + k * (aw + 1), aw, archTop, hr - 2, 0.74);
+    for (let k = 0; k < 2; k++) {                 // piers between the portals
+      for (let r = archTop; r <= hr - 2; r++) P1(a0 + aw + k * (aw + 1), r, C_BAR, P_MARB, 0.66);
+    }
+    // Corner pavilions: an arched niche each, one row taller, crowned by a small tiled dome.
+    const pw = wp - 1;
+    for (const s of [-1, 1]) {
+      const dL = s < 0 ? -hw + 1 : hw - wp + 1;
+      arch(P1, dL, pw, rTopF + 2, hr - 2, 0.5);
+      for (let d = dL; d < dL + pw; d++) { P1(d, rTopF + 1, C_DASH, P_MARB, 0.55); }
+      for (let d = dL - 1; d <= dL + pw; d++) P1(d, rTopF - 1, C_EQ, P_MARB, 0.7);
+      const dc = dL + (pw >> 1), hws = Math.max(2, Math.round(wp * 0.55));
+      for (let d = -hws; d <= hws; d++) P1(dc + d, rTopF - 2, Math.abs(d) === hws ? (d < 0 ? C_LP : C_RP) : C_HASH, d & 1 ? P_TILE_Y : P_TILE_O, 0.62, F_TILE);
+      const h2 = Math.max(1, hws - 1);
+      for (let d = -h2; d <= h2; d++) P1(dc + d, rTopF - 3, Math.abs(d) === h2 ? (d < 0 ? C_SL : C_BS) : C_HASH, P_TILE_Y, 0.62, F_TILE);
+      P1(dc, rTopF - 4, C_i, P_MARB, 0.66);
+    }
+    // Central attic over the portals, with two bronze sculptures.
+    for (let d = -wc; d <= wc; d++) P1(d, rTopF - 1, Math.abs(d) === wc ? (d < 0 ? C_LB : C_RB) : C_EQ, P_MARB, 0.7);
+    for (const s of [-1, 1]) P1(s * (wc - 1), rTopF - 2, C_CARET, P_BRZ, 0.6);
+    // Main dome: drum with windows, ribbed tiled dome, white ring, cupola, lantern, eagle.
+    const hwD = Math.max(4, Math.round(hw * 0.3));
+    const nDrum = R >= 11 ? 2 : 1, nCup = R >= 11 ? 2 : 1;
+    const nD1 = Math.max(2, R - 1 - nDrum - 1 - nCup - 2);
+    let r = rTopF - 2;
+    for (let k = 0; k < nDrum; k++, r--) for (let d = -hwD; d <= hwD; d++) {
+      const ad = Math.abs(d);
+      if (ad === hwD) P1(d, r, C_BAR, P_MARB, 0.72);
+      else if (k === nDrum - 1 && nDrum > 1) P1(d, r, C_EQ, P_MARB, 0.66);
+      else P1(d, r, d % 2 === 0 ? C_BAR : C_COLON, d % 2 === 0 ? P_MARB : P_DOOR, d % 2 === 0 ? 0.6 : 0.5, d % 2 === 0 ? 0 : F_ARCH);
+    }
+    const wAt = y => hwD * Math.sqrt(Math.max(0, 1 - Math.pow(y * 0.9, 2.2)));
+    let prevW = hwD + 0.6;
+    for (let k = 0; k < nD1; k++, r--) {
+      const y = (k + 0.5) / nD1, w = Math.max(1, Math.round(wAt(y)));
+      const ribs = new Set([-2, -1, 0, 1, 2].map(j => Math.round(w * j / 2.6)));
+      const delta = prevW - w; prevW = w;
+      for (let d = -w; d <= w; d++) {
+        const ad = Math.abs(d);
+        if (ad === w) { P1(d, r, delta > 0.35 ? (d < 0 ? C_SL : C_BS) : (d < 0 ? C_LP : C_RP), P_TILE_O, 0.68, F_TILE | F_EDGE); continue; }
+        if (ribs.has(d)) { P1(d, r, C_BAR, P_RIB, 0.6, F_TILE); continue; }
+        P1(d, r, C_HASH, k & 1 ? P_TILE_Y : P_TILE_O, 0.6, F_TILE);
+      }
+    }
+    const wR = Math.max(1, Math.round(wAt(1) * 0.95));
+    for (let d = -wR; d <= wR; d++) P1(d, r, C_EQ, P_RIB, 0.72);
+    r--;
+    const wC = Math.max(1, Math.round(hwD * 0.32));
+    for (let k = 0; k < nCup; k++, r--) {
+      const w = Math.max(1, wC - (k === nCup - 1 && nCup > 1 ? 1 : 0));
+      for (let d = -w; d <= w; d++) P1(d, r, Math.abs(d) === w ? (k === nCup - 1 ? (d < 0 ? C_SL : C_BS) : (d < 0 ? C_LP : C_RP)) : C_HASH, P_TILE_Y, 0.64, F_TILE);
+    }
+    P1(-1, r, C_LB, P_MARB, 0.6); P1(0, r, C_BAR, P_MARB, 0.7); P1(1, r, C_RB, P_MARB, 0.6);
+    r--;
+    P1(-1, r, C_BS, P_GOLD, 0.72, F_GOLD); P1(0, r, C_Y, P_GOLD, 0.8, F_GOLD); P1(1, r, C_SL, P_GOLD, 0.72, F_GOLD);
+  }
+
+  // ---------- Angel of Independence ----------
+  // Winged Victory: wings swept up, right arm raising the laurel wreath, gilded robe.
+  const ANGEL_BIG = ['\\\\  O    //', ' \\\\ |@  // ', '  \\\\(#)//  ', '    /#\\    ', '   /#|#\\   '];
+  const ANGEL_SMALL = ['\\ O   /', ' \\|@ / ', '  \\#/  ', '  /#\\  '];
+  function buildAngel() {
+    const cx = kcA, nR = Math.max(16, Math.round(hA / ch));
+    const big = nR >= 22;
+    const st = big ? ANGEL_BIG : ANGEL_SMALL, sRw = st.length, sW = st[0].length;
+    const hwP = Math.max(4, Math.round(0.15 * hA / cw));
+    const nPed = Math.max(3, Math.round(nR * 0.15));
+    const hwC = Math.max(1, Math.round(hA / 16 / 2 / cw));
+    const nShaft = nR - (2 + nPed + 1 + 1 + 2 + 1 + sRw);
+    const tOf = (k, d) => T.ANGEL + T.ANGEL_DUR * 0.95 * k / nR + hash2(cx + d, k) * 0.07;
+    const P1 = (d, k, chr, p, b, f) => add(1, cx + d, hr - 1 - k, chr, p, b, tOf(k, d), G_ANG, (k + 0.5) / nR, d, f || 0, H_ANG);
+    let k = 0;
+    // Steps (more were added as the city sank).
+    for (let d = -(hwP + 2); d <= hwP + 2; d++) P1(d, k, C_US, P_COL_D, 0.5);
+    k++;
+    for (let d = -(hwP + 1); d <= hwP + 1; d++) P1(d, k, C_EQ, P_COL, 0.56);
+    k++;
+    // Square pedestal with a plaque and a bronze seated figure at each corner.
+    const k0 = k;
+    for (let j = 0; j < nPed; j++, k++) for (let d = -hwP; d <= hwP; d++) {
+      const ad = Math.abs(d);
+      if (ad === hwP) { P1(d, k, C_BAR, P_COL, 0.7); continue; }
+      const mid = j === (nPed >> 1);
+      if (mid && ad <= 2) { P1(d, k, ad === 2 ? (d < 0 ? C_LB : C_RB) : C_EQ, ad === 2 ? P_COL : P_BRZ, 0.6); continue; }
+      if (j === 0 && ad <= 1) { P1(d, k, d === 0 ? C_o : d < 0 ? C_LP : C_RP, P_BRZ, 0.58); continue; }   // lion and child
+      P1(d, k, j % 2 ? C_DASH : C_SP, P_COL_D, 0.34);
+    }
+    for (const s of [-1, 1]) { P1(s * (hwP - 1), k0 + nPed - 2, C_HASH, P_BRZ, 0.56); P1(s * (hwP - 1), k0 + nPed - 1, C_o, P_BRZ, 0.6); }
+    for (let d = -(hwP + 1); d <= hwP + 1; d++) P1(d, k, C_EQ, P_COL, 0.74);
+    k++;
+    for (let d = -(hwC + 1); d <= hwC + 1; d++) P1(d, k, Math.abs(d) === hwC + 1 ? (d < 0 ? C_LB : C_RB) : C_EQ, P_COL, 0.66);
+    k++;
+    // Slim fluted shaft with gilded garland rings in its lower third.
+    const ringA = Math.round(nShaft * 0.16), ringB = Math.round(nShaft * 0.3);
+    for (let j = 0; j < nShaft; j++, k++) for (let d = -hwC; d <= hwC; d++) {
+      const ad = Math.abs(d);
+      if (j === ringA || j === ringB) { P1(d, k, ad === hwC ? (d < 0 ? C_LB : C_RB) : C_EQ, P_GOLD, 0.62, F_GOLD); continue; }
+      if (ad === hwC) P1(d, k, C_BAR, P_COL, 0.7);
+      else P1(d, k, d === 0 ? C_COLON : C_BAR, d === 0 ? P_COL_D : P_COL, d === 0 ? 0.46 : 0.56);
+    }
+    // Corinthian capital (flaring up) with gilded eagles at the corners.
+    for (let d = -hwC; d <= hwC; d++) P1(d, k, Math.abs(d) === hwC ? (d < 0 ? C_BS : C_SL) : C_HASH, P_GOLD, 0.6, F_GOLD);
+    k++;
+    for (let d = -(hwC + 1); d <= hwC + 1; d++) P1(d, k, Math.abs(d) === hwC + 1 ? (d < 0 ? C_LB : C_RB) : C_EQ, P_GOLD, 0.68, F_GOLD);
+    k++;
+    for (let d = -Math.max(1, hwC - 1); d <= Math.max(1, hwC - 1); d++) P1(d, k, C_EQ, P_COL, 0.66);
+    k++;
+    // The golden statue.
+    const half = sW >> 1;
+    for (let j = 0; j < sRw; j++) {
+      const line = st[sRw - 1 - j];
+      for (let x = 0; x < sW; x++) {
+        const s = line[x];
+        if (s === ' ') continue;
+        const wing = (s === '/' || s === '\\') && j >= sRw - 3;
+        P1(x - half, k, letter(s), P_GOLD, s === 'O' ? 0.74 : 0.8, F_GOLD | (wing ? F_WING : 0));
+      }
+      k++;
+    }
+    angHeadR = hr - 1 - (k - 2);
+  }
+
+  // Pad each landmark by one blank cell left and right, so the far layers never peek through its edges.
+  function silhouette(i0) {
+    const n0 = A.c.length, occ = new Set(), key = (c, r) => r * 8192 + c + 64;
+    for (let i = i0; i < n0; i++) occ.add(key(A.c[i], A.r[i]));
+    for (let i = i0; i < n0; i++) {
+      if (A.r[i] >= hr || A.ch[i] === C_SP) continue;
+      for (const dc of [-1, 1]) {
+        const c = A.c[i] + dc, r = A.r[i], k = key(c, r);
+        if (occ.has(k)) continue;
+        occ.add(k);
+        add(1, c, r, C_SP, 0, 0, A.t0[i], G_STATIC);
+      }
+    }
+  }
+
+  // ---------- Paseo de la Reforma ----------
+  // Lamps and traffic lights are built before the reflections so the wet road can mirror them.
+  function buildStreetBack() {
+    const wide = W / H > 1.2, tall = W / H < 0.75;
+    const tl = wide ? [0.02, 0.21, 0.68, 0.885] : tall ? [0.205, 0.985] : [0.03, 0.26, 0.7];
+    const blocked = c => Math.abs(c - kcA) < Math.max(6, Math.round(0.15 * hA / cw) + 3) || Math.abs(c - kcT) < 3;
+    const used = [];
+    tl.forEach((u, i) => {
+      const c = Math.round(u * cols);
+      used.push(c);
+      const t0 = T.CITY + 0.8 + u * 0.8;
+      add(2, c, hr - 1, C_BAR, P_POST, 0.42, t0, G_STATIC);
+      add(2, c, hr - 2, C_BAR, P_POST, 0.42, t0 + 0.05, G_STATIC);
+      for (let k = 0; k < 3; k++) {
+        const r = hr - 5 + k;
+        add(2, c - 1, r, C_LB, P_POST, 0.4, t0 + 0.1, G_STATIC);
+        add(2, c + 1, r, C_RB, P_POST, 0.4, t0 + 0.1, G_STATIC);
+        add(2, c, r, C_o, P_TL_OFF, 0.3, t0 + 0.1, G_TL, i * 2.7 + (i % 2) * 5, k, F_HALO);
+      }
+    });
+    // Street lamps along the boulevard.
+    const step = Math.max(10, Math.round(cols / (tall ? 3.5 : 7)));
+    for (let c = Math.round(step * 0.55); c < cols - 1; c += step) {
+      if (blocked(c) || used.some(u => Math.abs(u - c) < 4)) continue;
+      const t0 = T.CITY + 1 + c / cols * 0.8;
+      for (let r = hr - 3; r < hr; r++) add(2, c, r, C_BAR, P_POST, 0.38, t0, G_STATIC);
+      add(2, c, hr - 4, C_o, P_POST, 0.3, t0 + 0.1, G_LAMP, c / cols, 0, F_HALO);
+    }
+  }
+  function buildStreet() {
+    const t0 = c => T.CITY + 0.3 + c / cols * 1.2;
+    const nRoad = rRoadB - hr;
+    const dashA = hr + 1 + Math.round((nRoad - 1) * 0.25), med = hr + 1 + Math.round((nRoad - 1) * 0.51), dashB = hr + 1 + Math.round((nRoad - 1) * 0.77);
+    for (let c = -4; c < cols + 4; c++) {
+      add(2, c, hr, c % 2 ? C_US : C_DOT, P_CURB, 0.36, t0(c), G_STATIC);
+      if (c % 6 < 3) { add(2, c, dashA, C_DASH, P_ROAD, 0.3, t0(c) + 0.2, G_STATIC); add(2, c, dashB, C_DASH, P_ROAD, 0.3, t0(c) + 0.2, G_STATIC); }
+      add(2, c, med, c % 9 === 4 ? C_o : C_EQ, c % 9 === 4 ? P_POST : P_ROAD, c % 9 === 4 ? 0.36 : 0.32, t0(c) + 0.25, G_STATIC);
+      add(2, c, rS0, C_US, P_CURB, 0.4, t0(c) + 0.3, G_STATIC);
+    }
+    // Candles along the front sidewalk: a flame row over a wax row.
+    const tall = W / H < 0.75, cs = tall ? 3 : 4;
+    candC = []; candAmb = [];
+    for (let c = 1, k = 0; c < cols - 1; c += cs, k++) {
+      candC.push(c);
+      candAmb.push(T.CANDLE + Math.abs(c - cols / 2) / (cols / 2) * T.CANDLE_DUR + hash2(k, 5) * 0.2);
+      add(2, c, rS0 + 2, C_BAR, P_WAX, 0.3, T.CANDLE - 0.6 + c / cols * 0.5, G_CANDLE, 0, k, 0);
+      add(2, c, rS0 + 1, C_Q, P_FLAME, 0.8, T.CANDLE - 0.6 + c / cols * 0.5, G_CANDLE, 0, k, F_FLAME | F_HALO);
+    }
+  }
+
+  // Two ofrendas: tiered altars with sugar skulls, candles and marigold garlands.
+  const OFR = [
+    '      .-.      ',
+    '  i  (o o)  i  ',
+    ' _|___|=|___|_ ',
+    ' |*o*o*o*o*o*| ',
+    '_|i_i_i_i_i_i|_',
+    '|=============|'];
+  const OFR_M = [
+    '      sss      ',
+    '  f  se es  f  ',
+    ' wwwwwsmswwwww ',
+    ' woyoyoyoyoyow ',
+    'wwfwfwfwfwfwfww',
+    'bbbbbbbbbbbbbbb'];
+  function buildOfrendas() {
+    const tall = W / H < 0.75;
+    const top = tall ? Math.min(rows - 6 - OFR.length, Math.round(titleYc / ch) + 4) : Math.round(titleYc / ch) - 3;
+    const cen = tall ? [0.19, 0.81] : [0.085, 0.915];
+    const MP = { s: P_SKULL, e: P_SKULL_E, m: P_SKULL_M, f: P_FLAME, o: P_MARI, y: P_MARI_Y, w: P_OFR, b: P_OFR_B };
+    cen.forEach(u => {
+      const c0 = Math.round(u * cols) - (OFR[0].length >> 1);
+      OFR.forEach((line, j) => [...line].forEach((s, x) => {
+        if (s === ' ') return;
+        const m = OFR_M[j][x], p = MP[m];
+        const t0 = T.CANDLE - 1 + (OFR.length - j) * 0.12 + hash2(x, j) * 0.1;
+        if (m === 'f') add(2, c0 + x, top + j, letter(s), P_WAX, 0.4, t0, G_OFR, 0, x, F_FLAME | F_HALO);
+        else add(2, c0 + x, top + j, letter(s), p, m === 's' ? 0.66 : m === 'e' || m === 'm' ? 0.8 : m === 'w' || m === 'b' ? 0.45 : 0.62, t0, G_OFR, 0, x, 0);
+      }));
+    });
+  }
+
+  // ---------- Papel picado: cut tissue-paper flags on a sagging string ----------
+  const MOTIF_L = [
+    ['# .-. #', '#(o o)#', '# \'=\' #'],         // calavera
+    ['##\\|/##', '#-(*)-#', '##/|\\##'],      // flower
+    ['## ^ ##', '#< o >#', '## v ##']];       // diamond
+  const MOTIF_S = [['#o.o#', '##=##'], ['#\\|/#', '#/|\\#'], ['#<o>#', '##v##']];
+  const strRow = c => rStr0 + strSag * (1 - Math.pow((c - cols / 2) / (cols / 2), 2));
+  function buildFlags() {
+    const tall = W / H < 0.75, small = tall || cols < 130;
+    const fw = small ? 5 : 7, gap = small ? 2 : 3, per = fw + gap;
+    flags = [];
+    let i = 0;
+    for (let c = 1; c + fw < cols; c += per, i++) {
+      if (!tall && Math.abs(c + fw / 2 - kcT) < fw / 2 + 2 && strRow(c) + 5 >= torTipR - 1) continue;   // leave the Torre's beacon in view
+      flags.push({ c, m: (small ? MOTIF_S : MOTIF_L)[i % 3], p: PIC[(i * 3) % PIC.length], fw });
+    }
+    flags.forEach((f, k) => { f.on = T.PICADO + 0.3 + (k / Math.max(1, flags.length)) * T.PICADO_DUR + hash2(k, 4) * 0.12; });
+  }
+
+  // ---------- Traffic ----------
+  const MAXCAR = 40;
+  const carX = new Float32Array(MAXCAR), carV = new Float32Array(MAXCAR), carLn = new Uint8Array(MAXCAR), carP = new Uint16Array(MAXCAR);
+  let nCar = 0, taxis = [];
+  function buildCars() {
+    const rc = mulberry32(3);
+    const per = Math.max(2, Math.round(cols / 44));
+    nCar = Math.min(MAXCAR, per * 4);
+    for (let i = 0; i < nCar; i++) {
+      const ln = i % 4;
+      carLn[i] = ln;
+      carX[i] = rc() * (cols + 12) - 6;
+      carV[i] = laneDir[ln] * (5 + 6 * rc() + (ln === 1 || ln === 2 ? 3 : 0)) * (reduced ? 0.35 : 1);
+      carP[i] = P_CARB[(rc() * P_CARB.length) | 0];
+    }
+  }
+
+  // ---------- Cell buffer ----------
+  function put(c, chr, p, b, kind) {
+    if (stampA[c] !== stamp) { stampA[c] = stamp; touched[nT++] = c; }
+    let l = (b * 15.99) | 0;
+    if (l < 0) l = 0; else if (l > 15) l = 15;
+    cchar[c] = chr; ccol[c] = p * LEVELS + l; ckind[c] = kind; clb[c] = b > 1 ? 1 : b;
+  }
+  function putXY(x, y, chr, p, b, kind) {
+    if (x < 0 || y < 0) return;
+    const col = (x / cw) | 0, row = (y / ch) | 0;
+    if (col >= cols || row >= rows) return;
+    put(row * cols + col, chr, p, b, kind);
+  }
+  const putRC = (c, r, chr, p, b, kind) => { if (c >= 0 && c < cols && r >= 0 && r < rows) put(r * cols + c, chr, p, b, kind); };
+
+  // ---------- Scene state ----------
+  const LINGER = 24;   // extra seconds the finished city stays up (one 24 s music loop)
+  let linger = 0;
+  let t = T_START, skyT = 0, frameNo = 0, letters = 0, built = 0, resolving = 0;
+  let torT = -99, baT = -99, angT = -99, puffT = -99;
+  let gusts = [], paths = [], puffs = [];
+  const SH = [0, 0, 0, 0];                     // per-layer parallax shift in cells: far, city, street, banners
+  const PATH_SPEED = () => cols / (reduced ? 9 : 3.2);
+
+  function tlState(x) {       // 0 red, 1 amber, 2 green
+    const q = ((x % 10) + 10) % 10;
+    return q < 4.5 ? 2 : q < 5.7 ? 1 : 0;
+  }
+  let cOn = false, cFl = 0;
+  function candleLit(k) {
+    const c = candC[k];
+    cOn = hash2(k, 77) < 0.42 && (reduced || t > candAmb[k]);
+    cFl = 0;
+    const sp = PATH_SPEED();
+    for (const P of paths) {
+      const pass = P.t0 + Math.abs(c - P.c) / sp;
+      if (skyT >= pass) {
+        cOn = true;
+        const a = skyT - pass;
+        if (a < 0.8) cFl = Math.max(cFl, (1 - a / 0.8) * (reduced ? 0.35 : 1));
+      }
+    }
+  }
+
+  function drawSprites(i0, i1) {
+    const gT = reduced ? 0 : skyT;
+    const scrF = (skyT * 22) | 0;
+    const flood = reduced ? 1 : 0.62 + 0.38 * smooth((t - T.LIGHTS) / 1.2);
+    const lightsOn = reduced || t > T.LIGHTS;
+    const ta = skyT - torT, ba = skyT - baT, aa = skyT - angT, pa = skyT - puffT;
+    const torE = env(ta, TOR_SHOW), baE = env(ba, BA_SHOW), angE = env(aa, ANG_SHOW), crE = env(pa, PUFF_SHOW);
+    const torF = torE > 0 ? ta / (reduced ? 3 : 1.3) * 1.2 - 0.1 : -9;    // light front climbing the tower
+    const baF = baE > 0 ? ba / (reduced ? 3.2 : 1.6) * 1.3 - 0.15 : -9;   // shimmer front across the dome tiles
+    const angF = angE > 0 ? aa / (reduced ? 2.6 : 1.2) * 1.2 - 0.08 : -9; // light sweep up the column
+    for (let i = i0; i < i1; i++) {
+      const age = t - sT0[i];
+      if (age < -RES) continue;
+      const col = sC[i] + SH[sL[i]];
+      if (col < 0 || col >= cols) continue;
+      const idx = sR[i] * cols + col;
+      const chr0 = sCh[i];
+      if (age < 0) {
+        if (chr0 === C_SP && hash2(i, 3) < 0.6) continue;
+        resolving++;
+        put(idx, SCR[(hash2(i, scrF) * SCR.length) | 0], P_SCR, 0.22 + 0.5 * (1 + age / RES), 0);
+        continue;
+      }
+      const occ = sL[i] >= 1 && sR[i] < hr ? 4 : 0;   // kind bit 4: hides the volcano fill behind it
+      if (chr0 === C_SP) { put(idx, C_SP, 0, 0, occ); continue; }
+      built++;
+      const flash = age < 0.35 ? 0.6 * (1 - age / 0.35) : 0;
+      let p = sP[i], b = sB[i] + flash, chr = chr0, kind = 0;
+      const f = sF[i];
+      switch (sG[i]) {
+        case G_STATIC: break;
+        case G_WIN: {
+          let on = sX[i] >= 0 && t > sX[i];
+          if (!reduced && hash2(i, ((skyT * 0.25 + sX[i] * 7) | 0)) < 0.03) on = !on && sX[i] >= 0 && t > sX[i];
+          if (!on) { p = P_WOFF; b = 0.3 + flash; }
+          else b = 0.62 + 0.22 * hash2(i, 1) + flash;
+          if (f & F_EDGE && torF > -9) {        // tower windows: the tap's light front climbs them
+            const w = Math.exp(-(((sY[i] - torF) / 0.06) ** 2)) * torE;
+            b += 0.5 * w;
+            if (w > 0.6 && !reduced) p = P_WHITE;
+          }
+          break;
+        }
+        case G_TOR: {
+          b *= flood;
+          if (torF > -9) {
+            const w = Math.exp(-(((sY[i] - torF) / 0.06) ** 2)) * torE;
+            b += 0.45 * w;
+            if (w > 0.6 && !reduced) p = P_TOR_C;
+          }
+          break;
+        }
+        case G_BA: {
+          b *= flood;
+          if (f & F_TILE) {
+            if (!reduced && hash2(i, (skyT * 1.5) | 0) < 0.025) { p = P_TILE_G; b += 0.2; }
+            if (baF > -9) {
+              const u = (sX[i] * 0.5 + 0.5) * 0.65 + sY[i] * 0.35, dd = u - baF;
+              const w = Math.exp(-((dd / 0.07) ** 2)) * baE;
+              if (dd < 0 && baE > 0) p = TILE_CYC[((Math.floor(-dd * 9 + ba * 3) % 3) + 3) % 3];
+              b = Math.min(0.98, b + 0.3 * w + 0.1 * baE);
+              if (w > 0.6) p = P_TILE_G;
+              if (!reduced && baE > 0.3 && hash2(i, (skyT * 9) | 0) < 0.04) { chr = C_STAR; p = P_TILE_G; b = 0.95; kind = 1; }
+            }
+          } else if (f & F_ARCH) {
+            b = lightsOn ? b * (0.94 + 0.06 * Math.sin(gT * 1.7 + sC[i])) + 0.25 * baE : b * 0.55;
+          } else if (f & F_GOLD) kind = lightsOn ? 1 : 0;
+          break;
+        }
+        case G_ANG: {
+          b *= flood;
+          if (f & F_GOLD) {
+            if (!(f & F_WING)) b += 0.04 * Math.sin(gT * 1.3 + sY[i] * 8);
+            if (angE > 0) {
+              if (f & F_WING) { p = angE > 0.4 ? P_GOLD_HI : P_GOLD; b = Math.max(b, 0.8 + 0.18 * angE); kind = 1; }
+              else if (sY[i] > 0.85) { b += 0.2 * angE; kind = angE > 0.3 ? 1 : 0; }
+            }
+          }
+          if (angF > -9) {
+            const w = Math.exp(-(((sY[i] - angF) / 0.05) ** 2)) * angE;
+            b += 0.55 * w;
+            if (w > 0.6 && !reduced) p = f & F_GOLD ? P_GOLD_HI : P_WHITE;
+          }
+          break;
+        }
+        case G_VOLC: {
+          if (f & F_CRATER && crE > 0) {
+            p = P_LAVA; b = 0.4 + 0.4 * crE * (reduced ? 1 : 0.85 + 0.15 * Math.sin(skyT * 5 + sC[i]));
+            kind = crE > 0.3 ? 1 : 0;
+          }
+          break;
+        }
+        case G_LAMP: {
+          const on = reduced || t > T.LIGHTS + sY[i] * 0.8;
+          if (on) { p = P_LAMP; b = 0.88 + 0.05 * Math.sin(gT * 2 + sC[i]); kind = 1; }
+          break;
+        }
+        case G_TL: {
+          if (!lightsOn) break;
+          const lit = tlState(skyT + sY[i]) === sX[i];
+          if (lit) { p = P_TL[sX[i]]; b = 0.92; kind = 1; } else { p = P_TL_OFF; b = 0.3; }
+          break;
+        }
+        case G_CANDLE: {
+          candleLit(sX[i]);
+          if (f & F_FLAME) {
+            if (!cOn) continue;
+            const fl = reduced ? 0.5 : hash2(i, (skyT * 9) | 0);
+            chr = cFl > 0.3 ? C_STAR : fl < 0.5 ? C_Q : C_COMMA;
+            p = cFl > 0.2 ? P_FLAME_HI : P_FLAME;
+            b = 0.76 + 0.16 * fl + 0.4 * cFl; kind = 1;
+          } else b = cOn ? 0.55 : 0.28;
+          break;
+        }
+        case G_OFR: {
+          if (f & F_FLAME) {
+            const on = reduced || t > T.CANDLE + 0.3;
+            if (on) { p = P_FLAME; b = 0.82 + (reduced ? 0 : 0.14 * hash2(i, (skyT * 8) | 0)); kind = 1; }
+          }
+          break;
+        }
+        case G_BEACON: {
+          if (sY[i] === 1 && torE > 0) { p = reduced ? P_RED : P_WHITE; b = 1.1; kind = 1; break; }
+          const on = reduced || ((skyT + sC[i] * 0.07) % 1.4) < 0.55;
+          b = on ? 1 : 0.35; kind = on ? 1 : 0;
+          break;
+        }
+      }
+      put(idx, chr, p, b, kind | occ | (f & F_HALO && sG[i] === G_STATIC ? 1 : 0));
+    }
+  }
+  // Cut the canvas-filled volcano bodies out wherever a nearer building or landmark cell sits.
+  function occludeVolcanoes() {
+    if (!volShapes.length) return;
+    ctx.fillStyle = bgGrad;
+    for (let i = 0; i < nT; i++) {
+      const c = touched[i];
+      if (!(ckind[c] & 4)) continue;
+      const row = (c / cols) | 0, col = c - row * cols;
+      if (volTop[clamp(col - SH[0], 0, cols - 1)] > row + 1) continue;   // nothing behind this cell
+      ctx.fillRect(col * cw - 0.5, row * ch, cw + 1, ch);
+    }
+  }
+
+  function drawStars() {
+    const a = smooth(skyT / 1.2);
+    const sh = SH[0];
+    for (const s of stars) {
+      const col = s.c + sh;
+      if (col < 0 || col >= cols) continue;
+      const tw = reduced ? 0.8 : 0.5 + 0.5 * Math.sin(skyT * s.sp + s.ph);
+      put(s.r * cols + col, s.g, P_STAR, a * s.b * (0.35 + 0.65 * tw), 2);
+    }
+  }
+
+  // ---------- Volcano smoke: a thin standing plume, and the tapped glow-and-puff ----------
+  function drawSmoke() {
+    if (!reduced && t < T.VOLC + T.VOLC_DUR) return;
+    const c0 = crC + SH[0];
+    for (let k = 0; k < 8; k++) {
+      const c = c0 + Math.round(k * 1.4 + Math.sin(skyT * 0.4 + k * 0.7) * 0.8), r = crR - 1 - Math.round(k * 0.55);
+      putRC(c, r, k < 2 ? C_LP : C_TILDE, P_SMOKE, 0.26 * (1 - k / 9), 0);
+    }
+    for (const q of puffs) {
+      if (q.age < 0) continue;
+      const a = q.age / q.life;
+      const chr = a < 0.18 ? C_o : a < 0.45 ? (q.vx > 0 ? C_RP : C_LP) : a < 0.75 ? C_TILDE : C_DOT;
+      putXY(q.x + SH[0] * cw, q.y, chr, a < 0.14 ? P_LAVA_HI : P_SMOKE, (0.5 - 0.38 * a) * (a < 0.14 ? 1.3 : 1), 0);
+    }
+  }
+  function spawnPuff() {
+    puffT = skyT;
+    const x0 = (crC + 0.5) * cw, y0 = (crR - 0.5) * ch;
+    const n = reduced ? 18 : 36;
+    for (let k = 0; k < n; k++) puffs.push({ x: x0 + (Math.random() - 0.5) * cw * 2, y: y0, vx: (Math.random() - 0.3) * cw * 1.4,
+      vy: -ch * (1 + Math.random() * 1.3) * (reduced ? 0.5 : 1), age: -Math.random() * 1.6, life: 3.2 + Math.random() * 2 });
+  }
+  function updatePuffs(dt) {
+    for (const q of puffs) {
+      q.age += dt;
+      if (q.age < 0) continue;
+      q.x += q.vx * dt; q.y += q.vy * dt; q.vy *= 1 - 0.3 * dt; q.vx += cw * 0.25 * dt;
+    }
+    puffs = puffs.filter(q => q.age < q.life);
+  }
+
+  // ---------- Torre beacon beams and the Angel's rays (drawn behind the buildings) ----------
+  const dirChar = (dx, dy) => Math.abs(dy) < 0.38 ? C_DASH : Math.abs(dx) < 0.38 ? C_BAR : dx * dy > 0 ? C_BS : C_SL;
+  function drawBeams() {
+    const ta = skyT - torT, E = env(ta, TOR_SHOW);
+    if (E <= 0) return;
+    const x0 = (kcT + SH[1] + 0.5) * cw, y0 = (torTipR + 0.5) * ch;
+    const st = Math.min(cw, ch) * 0.95, n = Math.round(Math.min(W, H) * 0.9 / st);
+    const sw = Math.sin(ta * (reduced ? 0.6 : 1.6)) * 0.9;
+    for (const th of [-Math.PI / 2 + sw, -Math.PI / 2 - sw * 0.85 + 0.3]) {
+      const dx = Math.cos(th), dy = Math.sin(th), sl = Math.abs(dy) / Math.max(1e-6, Math.abs(dx));
+      const chr = sl > 3.2 ? C_BAR : dx * dy > 0 ? C_BS : C_SL;
+      for (let k = 2; k < n; k++) {
+        const x = x0 + dx * k * st, y = y0 + dy * k * st;
+        if (y < 0 || x < 0 || x >= W) break;
+        putXY(x, y, chr, P_BEAM, E * 0.6 * (1 - k / n), 0);
+      }
+    }
+  }
+  function drawRays() {
+    const aa = skyT - angT, E = env(aa, ANG_SHOW) * smooth((aa - (reduced ? 2 : 0.9)) / 0.4);
+    if (E <= 0) return;
+    const cx = (kcA + SH[1] + 0.5) * cw, cy = (angHeadR + 0.5) * ch;
+    const nR = 12;
+    for (let k = 0; k < nR; k++) {
+      const th = k / nR * Math.PI * 2 + aa * 0.25, dx = Math.cos(th), dy = Math.sin(th);
+      const chr = dirChar(dx, dy);
+      for (let j = 3; j < 8; j++) putXY(cx + dx * j * cw * 1.2, cy + dy * j * ch * 0.6, chr, P_GOLD, E * 0.62 * (1 - (j - 3) / 5), 0);
+    }
+    if (!reduced) for (let k = 0; k < 10; k++) {
+      const h1 = hash2(k, (skyT * 6) | 0), h2 = hash2(k + 30, (skyT * 6) | 0);
+      putXY(cx + (h1 - 0.5) * cw * 18, cy + (h2 - 0.5) * ch * 8, C_STAR, P_GOLD_HI, E * 0.9, 1);
+    }
+  }
+
+  // ---------- Wet boulevard: only real lights reflect, as thin vertical streaks ----------
+  function drawRoad() {
+    const reflA = reduced ? 1 : 0.35 + 0.65 * smooth((t - T.REFL) / 2);
+    const depth = rRoadB - hr;
+    const gT = skyT;
+    for (let r = hr + 1; r <= rRoadB; r++) {
+      const p = (r - hr) / Math.max(1, depth);
+      const m = hr - 1 - Math.floor((r - hr - 1) * 0.7);
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c;
+        if (stampA[i] === stamp) continue;
+        const rn = vnoise(c * 0.15, r * 0.9 + gT * (reduced ? 0.05 : 0.25));
+        const sc = c + Math.round((rn - 0.5) * (1 + 1.5 * p));
+        if (m >= 0 && sc >= 0 && sc < cols) {
+          const src = m * cols + sc;
+          if (stampA[src] === stamp && cchar[src] !== C_SP && (ckind[src] & 3) === 1) {
+            const cc = ccol[src], lv = (cc % LEVELS) / 15, sp = (cc / LEVELS) | 0;
+            if (lv > 0.62 && sp !== P_SCR && p < 0.85 && rn > 0.22 + 0.4 * p) {
+              put(i, p < 0.35 ? C_BAR : p < 0.6 ? C_COLON : C_DOT, sp, lv * (0.66 - 0.4 * p) * reflA, 0);
+              continue;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function drawCar(x, ln, body, len, taxi) {
+    const row = laneRows[ln], dir = laneDir[ln], sh = SH[2];
+    const c0 = (x | 0) + sh;
+    putRC(c0 + dir, row, C_DASH, P_CAR_W, 0.32, 0);                    // headlight spill on the asphalt
+    putRC(c0, row, C_o, P_CAR_W, 0.95, 1);
+    for (let k = 1; k < len - 1; k++) putRC(c0 - dir * k, row, taxi && k === (len >> 1) ? C_HASH : C_EQ, taxi && k === (len >> 1) ? P_TAXI_W : body, taxi ? 0.8 : 0.46, 0);
+    putRC(c0 - dir * (len - 1), row, C_DOT, P_CAR_R, 0.85, 0);
+    if (taxi) putRC(c0 - dir * (len >> 1), row - 1, C_CARET, P_TAXI_W, 0.75, 0);
+  }
+  function drawCars() {
+    if (t < T.CITY + 1.5 && !reduced) return;
+    for (let i = 0; i < nCar; i++) drawCar(carX[i], carLn[i], carP[i], 4, false);
+    for (const x of taxis) drawCar(x.x, x.ln, P_TAXI, 7, true);
+  }
+  function updateCars(dt) {
+    for (let i = 0; i < nCar; i++) {
+      carX[i] += carV[i] * dt;
+      if (carX[i] < -8) carX[i] += cols + 16; else if (carX[i] > cols + 8) carX[i] -= cols + 16;
+    }
+    for (const x of taxis) x.x += x.v * dt;
+    taxis = taxis.filter(x => x.x > -10 && x.x < cols + 10);
+  }
+  function spawnTaxi(x, y) {
+    if (taxis.length >= 3) taxis.shift();
+    const r = y / ch;
+    let ln = 0, best = 1e9;
+    laneRows.forEach((lr, k) => { if (Math.abs(lr - r) < best) { best = Math.abs(lr - r); ln = k; } });
+    const dir = laneDir[ln];
+    taxis.push({ ln, x: dir > 0 ? -6 : cols + 6, v: dir * cols / (reduced ? 9 : 3.4) });
+  }
+
+  // ---------- Marigold petals on the sidewalk ----------
+  function drawPetals() {
+    const rP = rS0 + 3, sh = SH[2];
+    const amb = reduced ? 1 : smooth((t - T.CANDLE) / T.CANDLE_DUR);
+    const sp = PATH_SPEED();
+    for (let c = 0; c < cols; c++) {
+      const cc = c - sh;
+      let best = 0, front = 0;
+      for (const P of paths) {
+        const reach = (skyT - P.t0) * sp, d = Math.abs(cc - P.c);
+        if (d <= reach) { best = 1; if (reach - d < 2.5 && !reduced) front = 1; }
+      }
+      for (let j = 0; j < 2; j++) {
+        const r = rP + j, h = hash2(cc * 7 + j, 31), h2 = hash2(cc + 3, j * 11 + 5);
+        if (best) {
+          const main = (Math.sin(cc * 0.21) > -0.2) === (j === 0);
+          if (main) {
+            const chr = front ? C_STAR : h < 0.28 ? C_STAR : h < 0.8 ? C_o : C_DOT;
+            putRC(c, r, chr, front || h2 > 0.65 ? P_MARI_Y : P_MARI, front ? 1 : 0.6 + 0.12 * h2, front ? 1 : 0);
+          } else if (h < 0.3) putRC(c, r, h < 0.15 ? C_COMMA : C_DOT, P_MARI, 0.46, 0);
+        } else if (amb > 0 && h < 0.2 * amb) putRC(c, r, h < 0.05 ? C_COMMA : C_DOT, P_MARI, 0.42, 0);
+      }
+    }
+  }
+
+  // ---------- Papel picado ----------
+  function gustAt(c) {
+    let g = 0;
+    for (const G of gusts) {
+      const age = skyT - G.t0, sp = cols / (reduced ? 5 : 2.6), d = Math.abs(c - G.c), fr = age * sp;
+      const w = Math.exp(-(((d - fr) / (cols * 0.14)) ** 2)) + (d < fr ? 0.6 * Math.exp(-(fr - d) / (cols * 0.4)) : 0);
+      g += G.a * w * Math.max(0, 1 - age / GUST_LIFE) * Math.sin(skyT * (reduced ? 2.5 : 8) + c * 0.3);
+    }
+    return g;
+  }
+  function drawPicado() {
+    if (t < T.PICADO - RES && !reduced) return;
+    const sh = SH[3], scrF = (skyT * 22) | 0;
+    for (let c = 0; c < cols; c++) {
+      const cc = c - sh;
+      if (!reduced && t < T.PICADO + cc / cols * 0.5) continue;
+      const g = gustAt(cc);
+      putRC(c, Math.round(strRow(cc) + Math.abs(g) * 0.3), C_DASH, P_STRING, 0.36, 0);
+    }
+    flags.forEach((F, k) => {
+      const age = reduced ? 9 : t - F.on;
+      if (age < -RES) return;
+      const g = gustAt(F.c + F.fw / 2);
+      const sway = (reduced ? 0.25 : 0.55) * Math.sin(skyT * 1.4 + k * 0.9) + g;
+      const lift = Math.abs(g) > 1.5;
+      const r0 = Math.round(strRow(F.c + F.fw / 2) + Math.abs(g) * 0.3);
+      const nb = F.m.length, fh = nb + 2;
+      for (let j = 0; j < fh; j++) {
+        if (lift && j === fh - 2) continue;
+        const dx = Math.round(sway * j / (fh - 1)), r = r0 + j - (lift && j === fh - 1 ? 1 : 0);
+        for (let x = 0; x < F.fw; x++) {
+          const c = F.c + x + dx + sh;
+          if (age < 0) { if (hash2(k * 31 + x, j) < 0.7) putRC(c, r, SCR[(hash2(k * 7 + x, scrF + j) * SCR.length) | 0], P_SCR, 0.22 + 0.5 * (1 + age / RES), 0); continue; }
+          const flash = age < 0.3 ? 0.5 * (1 - age / 0.3) : 0;
+          if (j === 0) { putRC(c, r, C_EQ, F.p, 0.72 + flash, 0); continue; }
+          if (j === fh - 1) { putRC(c, r, lift ? C_TILDE : x & 1 ? C_SL : C_BS, F.p, 0.5 + flash, 0); continue; }
+          const s = F.m[j - 1][x];
+          if (s === ' ') continue;                      // cut-out: the night shows through
+          if (s === '#') putRC(c, r, C_HASH, F.p, 0.58 + flash, 0);
+          else putRC(c, r, letter(s), P_CUT, 0.62 + flash, 0);
+        }
+      }
+    });
+  }
+
+  // ---------- Shooting stars ----------
+  let shooters = [];
+  function spawnShooter(x, y, user) {
+    const dir = x > W * 0.5 ? -1 : 1;
+    const sp = (reduced ? 0.35 : 1) * Math.min(W, H) * (0.7 + 0.3 * Math.random());
+    const ang = 0.38 + 0.2 * Math.random();
+    shooters.push({ x: x - dir * Math.cos(ang) * sp * 0.25, y: y - Math.sin(ang) * sp * 0.25, vx: dir * Math.cos(ang) * sp, vy: Math.sin(ang) * sp, age: 0, life: reduced ? 1.8 : 0.9 });
+    music('event', 'shoot', { x: x / W, user: !!user });
+  }
+  function updateShooters(dt) {
+    for (const s of shooters) { s.age += dt; s.x += s.vx * dt; s.y += s.vy * dt; }
+    shooters = shooters.filter(s => s.age < s.life);
+  }
+  function drawShooters() {
+    for (const s of shooters) {
+      const a = 1 - s.age / s.life, sp = Math.hypot(s.vx, s.vy), ux = s.vx / sp, uy = s.vy / sp;
+      const chr = ux * uy > 0 ? C_BS : C_SL;
+      for (let k = 0; k < 12; k++) {
+        const x = s.x - ux * k * cw * 0.9, y = s.y - uy * k * cw * 0.9;
+        if (y >= yH - ch) continue;
+        putXY(x, y, k === 0 ? C_STAR : k < 4 ? chr : C_DOT, k === 0 ? P_WHITE : P_STAR, a * (1.1 - k * 0.08), k === 0 ? 3 : 2);
+      }
+    }
+  }
+
+  // ---------- Fireworks (fixed pools, no per-frame allocation) ----------
+  const MAXP = 2000, MAXR = 10;
+  const fx = new Float32Array(MAXP), fy = new Float32Array(MAXP), fvx = new Float32Array(MAXP), fvy = new Float32Array(MAXP),
+        fage = new Float32Array(MAXP), flife = new Float32Array(MAXP), fp = new Uint16Array(MAXP);
+  const rx = new Float32Array(MAXR), ry = new Float32Array(MAXR), rvy = new Float32Array(MAXR), rty = new Float32Array(MAXR),
+        rg = new Float32Array(MAXR), rp = new Uint16Array(MAXR);
+  let np = 0, nr = 0;
+  const FW = [PIC[0], PIC[1], PIC[2], PIC[3], PIC[4], PIC[5], P_WHITE];
+  function launch(x, y) {
+    if (nr >= MAXR) return;
+    const i = nr++;
+    rx[i] = x; ry[i] = yH;
+    rty[i] = Math.min(y, yH - 8 * ch);
+    rg[i] = H * (reduced ? 0.8 : 1.2);
+    rvy[i] = -Math.sqrt(2 * rg[i] * (ry[i] - rty[i]));
+    rp[i] = FW[(Math.random() * FW.length) | 0];
+    music('event', 'launch', { x: x / W, dur: Math.sqrt(2 * (ry[i] - rty[i]) / rg[i]) });
+  }
+  function burst(x, y, p) {
+    const n = reduced ? 50 + ((Math.random() * 20) | 0) : 120 + ((Math.random() * 70) | 0);
+    let p2 = p;
+    while (p2 === p) p2 = FW[(Math.random() * FW.length) | 0];
+    const sp = H * (0.11 + 0.07 * Math.random()) * (reduced ? 0.55 : 1);
+    music('event', 'burst', { x: x / W, calm: reduced });
+    for (let j = 0; j < n && np < MAXP; j++) {
+      const z = 2 * Math.random() - 1, a = Math.random() * 6.2832, rr = Math.sqrt(1 - z * z);
+      const v = sp * (0.85 + 0.15 * Math.random()), i = np++;
+      fx[i] = x; fy[i] = y; fvx[i] = rr * Math.cos(a) * v; fvy[i] = rr * Math.sin(a) * v;
+      fage[i] = 0; flife[i] = 1.3 + Math.random() * 0.9; fp[i] = j % 3 ? p : p2;
+    }
+    for (let j = 0; j < (reduced ? 12 : 30) && np < MAXP; j++) {
+      const a = Math.random() * 6.2832, v = sp * 0.3 * Math.random(), i = np++;
+      fx[i] = x; fy[i] = y; fvx[i] = Math.cos(a) * v; fvy[i] = Math.sin(a) * v - H * 0.02;
+      fage[i] = 0; flife[i] = 2.4 + Math.random(); fp[i] = P_ROCKET;
+    }
+  }
+  function updateFireworks(dt) {
+    for (let i = 0; i < nr; i++) {
+      rvy[i] += rg[i] * dt; ry[i] += rvy[i] * dt;
+      if (ry[i] <= rty[i] || rvy[i] > -H * 0.05) {
+        burst(rx[i], Math.max(ry[i], rty[i]), rp[i]);
+        nr--; rx[i] = rx[nr]; ry[i] = ry[nr]; rvy[i] = rvy[nr]; rty[i] = rty[nr]; rg[i] = rg[nr]; rp[i] = rp[nr]; i--;
+      }
+    }
+    const g = H * 0.075, drag = 1 - Math.min(0.5, 0.9 * dt);
+    for (let i = 0; i < np; i++) {
+      fage[i] += dt;
+      if (fage[i] >= flife[i]) {
+        np--; fx[i] = fx[np]; fy[i] = fy[np]; fvx[i] = fvx[np]; fvy[i] = fvy[np];
+        fage[i] = fage[np]; flife[i] = flife[np]; fp[i] = fp[np]; i--; continue;
+      }
+      fvx[i] *= drag; fvy[i] = fvy[i] * drag + g * dt;
+      fx[i] += fvx[i] * dt; fy[i] += fvy[i] * dt;
+    }
+  }
+  function drawFireworks() {
+    // Kind bit 2: full alpha through the loop's fade, and never mirrored as a building light.
+    for (let i = 0; i < nr; i++) {
+      putXY(rx[i], ry[i], C_CARET, P_ROCKET, 1, 3);
+      for (let k = 1; k <= 4; k++) putXY(rx[i], ry[i] + k * ch, k < 3 ? C_COLON : C_DOT, P_ROCKET, 0.75 - 0.14 * k, 2);
+    }
+    for (let i = 0; i < np; i++) {
+      const a = fage[i] / flife[i];
+      if (fy[i] >= yH) continue;
+      if (a > 0.55 && hash2(i, frameNo) < 0.25) continue;
+      const chr = a < 0.25 ? C_STAR : a < 0.4 ? C_o : a < 0.7 ? C_PLUS : C_DOT;
+      putXY(fx[i], fy[i], chr, fp[i], 0.3 + 0.8 * Math.pow(1 - a, 0.7), 2);
+    }
+  }
+
+  // ---------- Drawing ----------
+  // Bucket by colour so fillStyle changes once per colour, not once per cell.
+  function drawCells(alpha) {
+    counts.fill(0);
+    for (let i = 0; i < nT; i++) counts[ccol[touched[i]]]++;
+    let acc = 0;
+    for (let c = 0; c < NCOLOR; c++) { const n = counts[c]; counts[c] = acc; acc += n; }
+    for (let i = 0; i < nT; i++) { const c = touched[i]; order[counts[ccol[c]]++] = c; }
+    let cur = -1, n = 0, fw = -1;
+    for (let i = 0; i < nT; i++) {
+      const c = order[i];
+      if (cchar[c] === C_SP) continue;
+      const f = ckind[c] & 2;
+      if (f !== fw) { fw = f; ctx.globalAlpha = f ? 1 : alpha; }
+      const cc = ccol[c];
+      if (cc !== cur) { cur = cc; ctx.fillStyle = COLSTR[cc]; }
+      const row = (c / cols) | 0;
+      ctx.fillText(CH[cchar[c]], (c - row * cols) * cw, row * ch);
+      n++;
+    }
+    ctx.globalAlpha = 1;
+    letters = n;
+  }
+
+  // Light halos: one pre-rendered radial sprite per palette entry.
+  let halos = [];
+  function makeHalos() {
+    const R = Math.max(6, cw * 2.2);
+    halos = PAL.map(([r, g, b]) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = Math.ceil(R * 2);
+      const x = c.getContext('2d'), gr = x.createRadialGradient(R, R, 0, R, R, R);
+      gr.addColorStop(0, 'rgba(255,255,255,0.6)');
+      gr.addColorStop(0.2, `rgba(${r | 0},${g | 0},${b | 0},0.55)`);
+      gr.addColorStop(0.55, `rgba(${r | 0},${g | 0},${b | 0},0.13)`);
+      gr.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
+      x.fillStyle = gr; x.fillRect(0, 0, c.width, c.height);
+      return c;
+    });
+  }
+  function drawHalos(alpha) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < nT; i++) {
+      const c = touched[i];
+      if (!(ckind[c] & 1) || cchar[c] === C_SP) continue;
+      const img = halos[(ccol[c] / LEVELS) | 0], row = (c / cols) | 0;
+      ctx.globalAlpha = clb[c] * (ckind[c] & 2 ? 1 : alpha) * 0.55;
+      ctx.drawImage(img, (c - row * cols + 0.5) * cw - img.width / 2, (row + 0.5) * ch - img.height / 2);
+    }
+    ctx.restore();
+  }
+
+  // Bloom: shrink the frame, remove the background with 'difference', blur, and add it back on top.
+  const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
+  const GLOW_DIV = 5, GLOW_A = 0.72;
+  function drawGlow() {
+    const gw = Math.ceil(W / GLOW_DIV), gh = Math.ceil(H / GLOW_DIV);
+    if (glow.width !== gw || glow.height !== gh) { glow.width = gw; glow.height = gh; }
+    gctx.setTransform(1, 0, 0, 1, 0, 0);
+    gctx.globalCompositeOperation = 'copy';
+    gctx.filter = 'blur(2px)';
+    gctx.drawImage(canvas, 0, 0, gw, gh);
+    gctx.filter = 'none';
+    gctx.globalCompositeOperation = 'difference';
+    gctx.setTransform(gw / W, 0, 0, gh / H, 0, 0);
+    gctx.fillStyle = bgGrad;
+    gctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = GLOW_A;
+    ctx.drawImage(glow, 0, 0, W, H);
+    ctx.restore();
+  }
+
+  // Title typed out at the bottom in marigold neon.
+  let typed = 0;
+  function titleCount(tt) {
+    if (tt < T.TITLE) return 0;
+    if (tt < TB_START) return Math.min(TITLE_A.length, 1 + Math.floor((tt - T.TITLE) / TA_STEP));
+    return TITLE_A.length + Math.min(TITLE_B.length, 1 + Math.floor((tt - TB_START) / TB_STEP));
+  }
+  function drawTitle(alpha) {
+    const n = titleCount(t);
+    typed = n;
+    if (!n || alpha < 0.01) return;
+    const full = TITLE_A + TITLE_B;
+    // Fit the full title in the width (20 glyphs at 1.08 em advance of a 0.6 em monospace).
+    const tf = Math.round(clamp(Math.min(W * 0.08, H * 0.062, W * 0.92 / (full.length * 0.66)), 14, 60));
+    ctx.save();
+    ctx.font = `700 ${tf}px ${MONO}`;
+    ctx.textBaseline = 'middle';
+    const adv = ctx.measureText('M').width * 1.08;
+    const y = titleYc;
+    const x0 = W / 2 - adv * full.length / 2;
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(255,64,160,0.9)';
+    ctx.shadowBlur = tf * 0.45;
+    for (let k = 0; k < n; k++) {
+      const s = full[k];
+      if (s === ' ') continue;
+      const tk = k < TITLE_A.length ? T.TITLE + k * TA_STEP : TB_START + (k - TITLE_A.length) * TB_STEP;
+      const fresh = reduced ? 0 : clamp(1 - (t - tk) / 0.25, 0, 1);
+      ctx.fillStyle = fresh > 0 ? `rgb(255,${(181 + 74 * fresh) | 0},${(71 + 160 * fresh) | 0})` : '#ffb547';
+      ctx.fillText(s, x0 + k * adv, y);
+    }
+    // Blinking caret while typing and a moment after.
+    const doneT = TB_START + TITLE_B.length * TB_STEP;
+    if (!reduced && t < doneT + 1.6 && (skyT % 0.8) < 0.45) { ctx.fillStyle = '#ffe2b8'; ctx.fillText('_', x0 + n * adv, y); }
+    const sub = smooth((t - doneT - 0.2) / 0.8);
+    if (sub > 0) {
+      ctx.globalAlpha = alpha * sub * 0.85;
+      ctx.shadowBlur = tf * 0.3;
+      ctx.font = `500 ${Math.round(clamp(tf * 0.4, 11, 22))}px Inter, "Noto Sans TC", system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd9b0';
+      ctx.fillText('Ciudad de México  ·  墨西哥城', W / 2, y + tf * 0.82);
+    }
+    ctx.restore();
+  }
+
+  function render() {
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+    ctx.textBaseline = 'top';
+    ctx.font = cellFont;
+    const alpha = reduced ? 1 : Math.min(smooth(t / 0.8), 1 - smooth((t - T.FADE) / T.FADE_DUR));
+    stamp++; nT = 0; built = 0; resolving = 0;
+    drawStars();
+    drawShooters();
+    drawFireworks();
+    if (alpha > 0.001) {
+      drawVolcBodies(alpha);
+      drawBeams();
+      drawRays();
+      drawSmoke();
+      drawSprites(0, nBack);
+      drawRoad();
+      drawSprites(nBack, nS);
+      drawPetals();
+      drawCars();
+      drawPicado();
+    }
+    occludeVolcanoes();
+    drawCells(alpha);
+    drawHalos(alpha);
+    drawGlow();
+    drawTitle(alpha);
+  }
+
+  // ---------- Loop, HUD, controls ----------
+  let paused = false, last = performance.now();
+  let par = 0, parTo = 0;
+  let frames = 0, fpsT = last, fps = 0, hudT = 0, nextShoot = 6;
+
+  function phaseName() {
+    let s = PHASES[0];
+    for (const p of PHASES) if (t >= p[0]) s = p;
+    return zh ? s[2] : s[1];
+  }
+  function updateHud(now) {
+    const tail = paused ? (zh ? '暫停' : 'paused') : `${fps} fps`;
+    const pct = nSolid ? (100 * built / nSolid).toFixed(1) : '0.0';
+    hudEl.textContent = W < 640 ? `${phaseName()}  ${pct}%  ${tail}`
+      : zh ? `階段 ${phaseName()}  完成 ${pct}%  字元 ${letters.toLocaleString('en-US')}  ${tail}`
+           : `phase ${phaseName()}  built ${pct}%  letters ${letters.toLocaleString('en-US')}  ${tail}`;
+    hudT = now;
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); // no jumps after a hidden tab
+    last = now;
+    if (needResize) resize();
+    if (!paused) {
+      const t1 = t, typed1 = titleCount(t);
+      skyT += dt;
+      if (!reduced) {
+        // Linger on the finished city: the scene clock waits just before the fade for one more music loop.
+        if (t < T.FADE - 0.3) linger = 0;
+        if (linger < LINGER && t + dt >= T.FADE - 0.3) { t = Math.max(t, T.FADE - 0.3); linger += dt; } else t += dt;
+        if (t >= T.END) { t = 0; paths = []; music('restart'); }
+        if (t > 3 && t < T.FADE && skyT > nextShoot) {
+          spawnShooter(W * (0.15 + 0.7 * Math.random()), H * (0.1 + 0.15 * Math.random()));
+          nextShoot = skyT + 8 + Math.random() * 6;
+        }
+      }
+      frameNo++;
+      updateCars(dt);
+      updateFireworks(dt);
+      updateShooters(dt);
+      updatePuffs(dt);
+      gusts = gusts.filter(g => skyT - g.t0 < GUST_LIFE);
+      if (Math.abs(parTo - par) > 0.002) par += (parTo - par) * Math.min(1, dt * 1.6);
+      SH[0] = Math.round(-par * 1); SH[1] = Math.round(-par * 2); SH[2] = Math.round(-par * 3); SH[3] = Math.round(-par * 4.5);
+      render(); dirty = false; frames++;
+      soundCues(t1, t, typed1);
+    } else if (dirty) { render(); dirty = false; frames++; }
+    if (now - fpsT >= 500) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; }
+    if (now - hudT >= 250) updateHud(now);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- Sound cues ----------
+  const music = (fn, ...a) => window.AsciiAudio && AsciiAudio[fn](...a);
+  const crossed = (a, b, x) => a < x && x <= b;
+  function soundCues(a, b, typed1) {
+    if (!window.AsciiAudio || b < a) return;
+    if (crossed(a, b, T.MOON)) music('event', 'moon');
+    if (crossed(a, b, T.VOLC)) music('event', 'build', { dur: T.VOLC_DUR, low: 1 });
+    if (crossed(a, b, T.TORRE)) music('event', 'build', { dur: T.TORRE_DUR });
+    if (crossed(a, b, T.BA)) music('event', 'build', { dur: T.BA_DUR });
+    if (crossed(a, b, T.ANGEL)) music('event', 'build', { dur: T.ANGEL_DUR });
+    if (resolving > 0) music('event', 'resolve');
+    if (crossed(a, b, T.LIGHTS)) music('event', 'lightsOn');
+    flags.forEach((f, i) => { if (crossed(a, b, f.on)) music('event', 'flag', { i }); });
+    candAmb.forEach((c, k) => { if (hash2(k, 77) < 0.42 && crossed(a, b, c)) music('event', 'candle', { k }); });
+    const n = titleCount(b);
+    if (n > typed1) music('event', 'type', { space: (TITLE_A + TITLE_B)[n - 1] === ' ' });
+    if (crossed(a, b, TB_START + TITLE_B.length * TB_STEP + 0.1)) music('event', 'titleDone');
+    if (crossed(a, b, T.FADE)) music('event', 'fade');
+  }
+
+  function togglePause() { paused = !paused; dirty = true; updateHud(performance.now()); music(paused ? 'pause' : 'resume'); }
+  function replay() {
+    t = T_START; np = 0; nr = 0; shooters = []; gusts = []; paths = []; puffs = []; taxis = [];
+    torT = baT = angT = puffT = -99; paused = false; dirty = true; music('resume'); music('restart');
+  }
+
+  // Hit tests in screen pixels (each landmark lives on its own parallax layer).
+  const isBuilt = t0 => reduced || (t >= t0 && t < T.FADE + T.FADE_DUR * 0.6);
+  function onHit(id, x, y) {
+    const c = Math.floor(x / cw) - SH[1], r = Math.floor(y / ch);
+    const top = hitTop[id], bot = hitBot[id];
+    for (let d = -1; d <= 1; d++) {
+      const k = c + d + HIT_OFF;
+      if (k >= 0 && k < top.length && top[k] < 32767 && r >= top[k] - 1 && r <= bot[k] + 1) return true;
+    }
+    return false;
+  }
+  function onPicado(x, y) {
+    if (!isBuilt(T.PICADO + 0.6)) return false;
+    const c = x / cw - SH[3], r = y / ch, s = strRow(c);
+    return r >= s - 1 && r <= s + 6;
+  }
+  function onVolcano(x, y) {
+    const c = Math.floor(x / cw) - SH[0], r = y / ch;
+    if (c < volc0 - 2 || c > volc1 + 2 || r >= hr) return false;
+    const top = volTop[clamp(c, 0, cols - 1)];
+    return top < hr && r >= top - 9;
+  }
+  function gust(x, a) {
+    if (gusts.length > 5) gusts.shift();
+    gusts.push({ c: x / cw - SH[3], t0: skyT, a });
+  }
+  function tapAt(x, y) {
+    const r = y / ch;
+    if (onPicado(x, y)) {
+      gust(x, reduced ? 1.2 : 2.8);
+      music('event', 'picado', { x: x / W });
+    } else if (isBuilt(T.ANGEL + T.ANGEL_DUR * 0.6) && onHit(H_ANG, x, y)) {
+      angT = skyT; music('event', 'angel', { x: x / W });
+    } else if (isBuilt(T.BA + T.BA_DUR * 0.6) && onHit(H_BA, x, y)) {
+      baT = skyT; music('event', 'bellas', { x: x / W });
+    } else if (isBuilt(T.TORRE + T.TORRE_DUR * 0.6) && onHit(H_TOR, x, y)) {
+      torT = skyT; music('event', 'beacon', { x: x / W });
+    } else if (r >= rS0) {
+      if (paths.length > 3) paths.shift();
+      paths.push({ c: x / cw - SH[2], t0: skyT });
+      music('event', 'path', { x: x / W });
+    } else if (r >= hr) {
+      spawnTaxi(x, y); music('event', 'taxi', { x: x / W });
+    } else if (isBuilt(T.VOLC + T.VOLC_DUR) && onVolcano(x, y)) {
+      spawnPuff(); music('event', 'puff', { x: x / W });
+    } else launch(x, y);
+    dirty = true;
+  }
+
+  addEventListener('resize', () => { needResize = true; });
+  addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return; // leave Cmd/Ctrl+R alone
+    if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); togglePause(); }
+    else if (e.key === 'r' || e.key === 'R') replay();
+  });
+  // A press only counts as a tap if it moved less than 8 px; moving (or dragging a finger)
+  // shifts the parallax and blows a soft breeze through the banners.
+  let downX = 0, downY = 0, pressed = false, dragged = false, tapTimer = 0, tapResumed = false, lastGust = 0, gX = -1e9;
+  const setPar = e => { if (!reduced) parTo = clamp(e.clientX / W * 2 - 1, -1, 1); };
+  const moveGust = e => {
+    if (paused || !onPicado(e.clientX, e.clientY)) return;
+    if (skyT - lastGust < 0.3 || Math.abs(e.clientX - gX) < cw * 4) return;
+    lastGust = skyT; gX = e.clientX;
+    gust(e.clientX, reduced ? 0.4 : 0.9);
+    music('event', 'rustle', { x: e.clientX / W });
+  };
+  canvas.addEventListener('pointerdown', e => {
+    pressed = true; dragged = false; downX = e.clientX; downY = e.clientY;
+    if (e.pointerType !== 'mouse') setPar(e);
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (e.pointerType === 'mouse' || pressed) { setPar(e); moveGust(e); }
+    if (pressed && Math.hypot(e.clientX - downX, e.clientY - downY) >= 8) dragged = true;
+  });
+  const ptrOff = () => { pressed = false; parTo = 0; };
+  canvas.addEventListener('pointerleave', ptrOff);
+  canvas.addEventListener('pointercancel', ptrOff);
+  canvas.addEventListener('pointerup', e => {
+    const wasTap = pressed && !dragged;
+    pressed = false;
+    if (e.pointerType !== 'mouse') parTo = 0;
+    if (e.button > 0 || !wasTap) return;
+    if (tapTimer) { clearTimeout(tapTimer); tapTimer = 0; if (!tapResumed) togglePause(); return; }
+    tapTimer = setTimeout(() => { tapTimer = 0; }, 280);
+    tapResumed = paused;
+    if (paused) { togglePause(); return; }   // a tap on the paused scene just resumes it
+    tapAt(e.clientX, e.clientY);
+  });
+
+  // Hint language: ?lang= wins, then saved site preference, then browser.
+  let pref = null;
+  try { pref = new URLSearchParams(location.search).get('lang'); } catch (e) {}
+  if (!pref) { try { pref = localStorage.getItem('lang'); } catch (e) {} }
+  if (!pref) pref = navigator.language || 'en';
+  const zh = String(pref).toLowerCase().startsWith('zh');
+  document.documentElement.lang = zh ? 'zh-Hant' : 'en';
+  // Touch screens have no keyboard, and the full hint would not fit on a phone.
+  const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+  hintEl.textContent = touch ? (zh ? '點地標 · 彩旗 · 馬路:計程車 · 人行道:花瓣 · 天空/火山' : 'tap landmarks · banners · road · sidewalk · sky')
+                             : (zh ? '點天使展翅 · 點藝術宮圓頂閃耀 · 點拉美塔放光束 · 點彩旗飄動 · 點馬路叫計程車 · 點人行道鋪花瓣點燭 · 點天空煙火 · 點火山輕煙 · 空白鍵 暫停 · R 重播 · M 音樂'
+                                   : 'click Angel · Bellas Artes · Torre · banners · road: taxi · sidewalk: marigolds · sky: fireworks · volcano · Space pause · R replay · M music');
+
+  // Score: an original son / mariachi-flavoured piece in D major at 120 bpm, 16 bars of 3 beats = one
+  // 24 s scene loop (restarted every loop), alternating 6/8 and 3/4 bars (sesquialtera). Vihuela-like
+  // strums and a guitarron-like bass throughout; bars 0-1 strums alone while the sky and volcanoes
+  // appear; bars 2-9 two trumpet-like leads in thirds (D D A7 A7 D G A7 D); bars 10-13 a violin
+  // line over Bm G D A7 as the title types; bars 14-15 the trumpets return for the cadence.
+  if (window.AsciiAudio) AsciiAudio.init({
+    bpm: 120, master: 0.84, reverb: 0.22, reverbTime: 2.2,
+    build(a) {
+      const N = AsciiAudio.notes, TR = AsciiAudio.transpose, LOOP = 48;
+      const PROG = ['D', 'D', 'D', 'D', 'A7', 'A7', 'D', 'G', 'A7', 'D', 'Bm', 'G', 'D', 'A7', 'A7', 'D'];
+      const VIH = { D: ['A4', 'D5', 'F#5'], A7: ['G4', 'C#5', 'E5'], G: ['G4', 'B4', 'D5'], Bm: ['F#4', 'B4', 'D5'] };
+      const GTR = { D: ['D3', 'A3', 'D4', 'F#4'], A7: ['E3', 'A3', 'C#4', 'G4'], G: ['G3', 'B3', 'D4', 'G4'], Bm: ['F#3', 'B3', 'D4', 'F#4'] };
+      const BASS = { D: ['D2', 'A1'], A7: ['A1', 'E2'], G: ['G1', 'D2'], Bm: ['B1', 'F#2'] };
+      const strum = (tt, notes, vel, up, type) => (up ? [...notes].reverse() : notes).forEach((n, j) =>
+        a.pluck(tt + j * 0.012, n, type ? 0.5 : 0.32, { type: type || 'sawtooth', vel, pan: 0.25 - j * 0.08, wet: 0.18 }));
+      const bassHit = (tt, n, len, v) => {
+        a.bass(tt, n, a.beats(len), { vel: v });
+        a.pluck(tt, TR(n, 12), 0.35, { type: 'triangle', vel: v * 0.55, pan: -0.15, wet: 0.08 });
+      };
+      a.every(0.5, (tt, s) => {
+        const beat = (s * 0.5) % LOOP, bar = Math.floor(beat / 3), q = beat - bar * 3;
+        const chd = PROG[bar], six = bar % 2 === 0, intro = bar < 2;
+        if (bar === 15) {
+          if (q === 0) { strum(tt, VIH[chd], 0.5, false); strum(tt + 0.004, GTR[chd], 0.4, false, 'triangle'); bassHit(tt, 'D2', 2.5, 0.55); }
+          return;
+        }
+        const acc = six ? (q === 0 || q === 1.5) : q % 1 === 0;
+        const vel = (intro ? 0.6 : 1) * (acc ? 0.4 : 0.2);
+        strum(tt, VIH[chd], vel, !acc);                       // up-strokes on the light eighths
+        if (acc) strum(tt + 0.004, GTR[chd], vel * 0.75, false, 'triangle');
+        else if (!intro) a.noise(tt + 0.01, { dur: 0.05, filter: 'bandpass', freq: 2400, q: 1.2, vel: 0.09, pan: 0.3, wet: 0.05 });
+        const [rt, fi] = BASS[chd];
+        if (six) { if (q === 0) bassHit(tt, rt, 1.3, 0.55); if (q === 1.5) bassHit(tt, fi, 1.3, 0.44); }
+        else { if (q === 0) bassHit(tt, rt, 0.9, 0.55); if (q === 1) bassHit(tt, fi, 0.9, 0.42); if (q === 2) bassHit(tt, rt, 0.9, 0.4); }
+      });
+      // Trumpet-like lead with a second trumpet a diatonic third below.
+      const PCS = [1, 2, 4, 6, 7, 9, 11];
+      const third = n => { let m = AsciiAudio.midi(n), k = 0; while (k < 2) { m--; if (PCS.includes(((m % 12) + 12) % 12)) k++; } return AsciiAudio.mtof(m); };
+      const tpt = (tt, n, sec, vel, pan) => {
+        a.lead(tt, n, sec * 0.9, { type: 'sawtooth', vel, cutoff: 2600, pan, wet: 0.24 });
+        a.lead(tt, n, sec * 0.9, { type: 'square', vel: vel * 0.45, cutoff: 1700, pan, wet: 0.24 });
+      };
+      const duo = (tt, e, vel) => { tpt(tt, e.note, e.sec, vel, -0.2); tpt(tt + 0.008, third(e.note), e.sec, vel * 0.7, 0.25); };
+      a.part(N('A4:.5 D5 F#5 A5:1 F#5:.5 | G5:.5 F#5 E5 D5:1.5 | E5:.5 A4 C#5 E5:1 G5:.5 | F#5:.5 E5 D5 C#5:1.5 | ' +
+               'D5:.5 F#5 A5 B5:1 A5:.5 | B5:.5 G5 D5 B4:1.5 | C#5:.5 E5 G5 A5:1 G5:.5 | F#5:1.5 D5:1.5'),
+        (tt, e) => duo(tt, e, 0.5), { length: LOOP, offset: 6 });
+      // Violins over the second section.
+      a.part(N('B4:.5 D5 F#5 B5:1.5 | A5:.5 G5 F#5 G5:1 D5:.5 | F#5:.5 A5 F#5 D5:1 A4:.5 | C#5:.5 E5 A5 G5:1 E5:.5'),
+        (tt, e) => {
+          a.lead(tt, e.note, e.sec * 1.05, { type: 'sawtooth', vel: 0.3, cutoff: 1500, pan: -0.3, wet: 0.4 });
+          a.lead(tt + 0.01, TR(e.note, -12), e.sec * 1.05, { type: 'triangle', vel: 0.26, pan: 0.3, wet: 0.4 });
+        }, { length: LOOP, offset: 30 });
+      a.part(N('E5:.5 G5 E5 C#5:1 A4:.5 | D5:1 F#5:.5 D5:1.5'), (tt, e) => duo(tt, e, 0.48), { length: LOOP, offset: 42 });
+
+      // Sound effects in sync with the picture.
+      const SP = AsciiAudio.scale('D6', 'pentatonic', 10);
+      const pan = x => ((x == null ? 0.5 : x) * 2 - 1) * 0.8;
+      a.on('moon', (a, d, t) => a.chime(t, 'A5', 3, { vel: 0.14 }));
+      a.on('build', (a, d, t) => a.sweep(t, d.dur || 2, { from: d.low ? 80 : 140, to: d.low ? 700 : 1500, q: 2.2, attack: (d.dur || 2) * 0.85, vel: 0.26, bus: 'sfx', wet: 0.3 }), { gap: 0.5 });
+      a.on('resolve', (a, d, t) => a.tick(t, { vel: 0.05 }), { gap: 0.13 });
+      a.on('lightsOn', (a, d, t) => {
+        ['D4', 'F#4', 'A4', 'D5', 'F#5'].forEach((n, i) => a.pluck(t + i * 0.03, n, 1.2, { type: 'triangle', vel: 0.3, bus: 'sfx', pan: -0.4 + i * 0.2, wet: 0.35 }));
+        a.bell(t + 0.2, 'A5', 2, { vel: 0.1, bus: 'sfx', wet: 0.5 });
+      });
+      a.on('flag', (a, d, t) => a.noise(t, { dur: 0.08, filter: 'highpass', freq: 3500 + (d.i % 5) * 400, attack: 0.004, vel: 0.12, pan: (d.i % 7) / 3.5 - 0.9, bus: 'sfx', wet: 0.1 }), { gap: 0.07 });
+      a.on('candle', (a, d, t) => { a.noise(t, { dur: 0.12, filter: 'bandpass', freq: 900, q: 2, attack: 0.02, vel: 0.08, bus: 'sfx', wet: 0.1 }); a.ding(t + 0.04, SP[d.k % SP.length], { vel: 0.035, dur: 0.8 }); }, { gap: 0.12 });
+      a.on('type', (a, d, t) => { if (!d.space) a.tick(t, { vel: 0.16 }); }, { gap: 0.05 });
+      a.on('titleDone', (a, d, t) => { a.chime(t, 'D6', 3, { vel: 0.22 }); a.bell(t + 0.15, 'A5', 2.5, { vel: 0.1, bus: 'sfx', wet: 0.5 }); });
+      a.on('fade', (a, d, t) => a.sweep(t, T.FADE_DUR, { from: 3000, to: 300, q: 1.2, attack: 0.8, vel: 0.12, bus: 'sfx', wet: 0.6 }));
+      // Taps.
+      a.on('angel', (a, d, t) => {
+        const p = pan(d.x);
+        a.whoosh(t, { dur: 1.1, freq: 300, freqEnd: 3500, vel: 0.08, pan: p, wet: 0.4 });
+        ['D5', 'F#5', 'A5', 'D6', 'F#6', 'A6'].forEach((n, i) => a.bell(t + 0.15 + i * 0.13, n, 2, { vel: 0.12, bus: 'sfx', pan: p, wet: 0.5 }));
+        a.sparkle(t + 1.1, { count: 7, vel: 0.12, notes: SP });
+      }, { gap: 0.3 });
+      a.on('bellas', (a, d, t) => {
+        const p = pan(d.x);
+        ['A6', 'F#6', 'E6', 'D6', 'B5', 'A5', 'F#5'].forEach((n, i) => a.celesta(t + i * 0.08, n, 1.2, { vel: 0.4, bus: 'sfx', pan: p - 0.3 + i * 0.1, wet: 0.45 }));
+        a.noise(t, { dur: 1.4, filter: 'highpass', freq: 6000, attack: 0.5, vel: 0.06, pan: p, bus: 'sfx', wet: 0.5 });
+      }, { gap: 0.3 });
+      a.on('beacon', (a, d, t) => {
+        const p = pan(d.x);
+        a.bell(t, 'D5', 2.6, { vel: 0.2, bus: 'sfx', pan: p, wet: 0.5 });
+        a.bell(t + 0.9, 'A5', 2.2, { vel: 0.12, bus: 'sfx', pan: p, wet: 0.55 });
+        a.sweep(t, 2.2, { from: 500, to: 2600, q: 6, attack: 1.4, vel: 0.12, bus: 'sfx', wet: 0.5 });
+      }, { gap: 0.3 });
+      const wind = (t, v, p) => {
+        a.noise(t, { dur: 1.3, filter: 'bandpass', freq: 380, freqEnd: 1400, q: 0.9, attack: 0.35, vel: 0.3 * v, pan: p, bus: 'sfx', wet: 0.3 });
+        for (let i = 0; i < Math.round(9 * v); i++) a.noise(t + 0.15 + Math.random() * 1, { dur: 0.03 + Math.random() * 0.04, filter: 'highpass',
+          freq: 2500 + Math.random() * 3500, vel: 0.1 + Math.random() * 0.08, pan: p + (Math.random() - 0.5) * 0.6, bus: 'sfx', wet: 0.1 });
+      };
+      a.on('picado', (a, d, t) => wind(t, 1, pan(d.x)), { gap: 0.25 });
+      a.on('rustle', (a, d, t) => wind(t, 0.4, pan(d.x)), { gap: 0.3 });
+      a.on('path', (a, d, t) => {
+        const p = pan(d.x);
+        ['D5', 'E5', 'F#5', 'A5', 'B5', 'D6', 'E6', 'F#6'].forEach((n, i) => a.pluck(t + i * 0.09, n, 0.7, { type: 'triangle', vel: 0.34 - i * 0.02, bus: 'sfx', pan: p + (i % 2 ? 0.25 : -0.25), wet: 0.35 }));
+        for (let i = 0; i < 5; i++) a.ding(t + 0.4 + i * 0.22, SP[(i * 2) % SP.length], { vel: 0.05, pan: p });
+      }, { gap: 0.3 });
+      a.on('taxi', (a, d, t) => {
+        const p = pan(d.x);
+        a.noise(t, { dur: 1.6, filter: 'lowpass', freq: 220, freqEnd: 500, attack: 0.4, vel: 0.25, pan: p, bus: 'sfx', wet: 0.1 });
+        for (const o of [0.35, 0.6]) {
+          a.lead(t + o, 'A4', 0.16, { type: 'square', vel: 0.5, cutoff: 2200, pan: p, bus: 'sfx', wet: 0.1 });
+          a.lead(t + o, 'C#5', 0.16, { type: 'square', vel: 0.4, cutoff: 2200, pan: p, bus: 'sfx', wet: 0.1 });
+        }
+      }, { gap: 0.4 });
+      a.on('puff', (a, d, t) => {
+        a.thud(t, { vel: 0.3 });
+        a.noise(t, { dur: 2.2, filter: 'lowpass', freq: 160, freqEnd: 90, attack: 0.5, vel: 0.4, pan: pan(d.x), bus: 'sfx', wet: 0.4 });
+        a.noise(t + 0.4, { dur: 2.4, filter: 'bandpass', freq: 600, freqEnd: 250, q: 0.7, attack: 0.9, vel: 0.08, pan: pan(d.x), bus: 'sfx', wet: 0.5 });
+      }, { gap: 0.5 });
+      a.on('shoot', (a, d, t) => { a.whoosh(t, { dur: 0.6, freq: 2000, freqEnd: 6500, q: 1.4, vel: d.user ? 0.12 : 0.06, pan: pan(d.x), wet: 0.5 }); a.ding(t + 0.25, 'E7', { vel: d.user ? 0.08 : 0.04, pan: pan(d.x) }); }, { gap: 0.3 });
+      a.on('launch', (a, d, t) => {
+        const dur = Math.max(0.6, Math.min(2, d.dur || 1.4));
+        a.noise(t, { dur, filter: 'bandpass', freq: 700, freqEnd: 2600, q: 16, attack: dur * 0.85, vel: 0.45, pan: pan(d.x), bus: 'sfx', wet: 0.25 });
+      }, { gap: 0.25 });
+      a.on('burst', (a, d, t) => {
+        const p = pan(d.x);
+        a.boom(t, { vel: d.calm ? 0.18 : 0.32, pan: p });
+        for (let i = 0; i < (d.calm ? 4 : 10); i++) a.noise(t + 0.25 + Math.random() * 0.9, { dur: 0.02 + Math.random() * 0.03, filter: 'highpass',
+          freq: 3000 + Math.random() * 3000, vel: 0.1 + Math.random() * 0.1, pan: p + (Math.random() - 0.5) * 0.4, bus: 'sfx', wet: 0.2 });
+      }, { gap: 0.2 });
+    }
+  });
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
