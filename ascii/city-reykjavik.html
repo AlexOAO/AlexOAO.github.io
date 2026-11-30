@@ -132,6 +132,7 @@
   const CH_STEP = reduced ? 3.2 : 2.2;          // seconds for the tapped light to climb the church steps
   const CH_HOLD = 2.6;                          // seconds each step stays lit
   const MONO = 'Menlo, Consolas, "DejaVu Sans Mono", monospace';
+  const NPIER = 5;                              // the church's stepped wings light in five groups
 
   function mulberry32(a) {
     return function () {
@@ -158,93 +159,113 @@
     return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
   }
 
-  // ---------- Characters & colours ----------
-  const CH = [];
-  const ci = s => { let i = CH.indexOf(s); if (i < 0) { CH.push(s); i = CH.length - 1; } return i; };
-  const C_SP = ci(' '); // occluder: hides what is behind, never drawn
-  const C_SL = ci('/'), C_BS = ci('\\'), C_BAR = ci('|'), C_HASH = ci('#'), C_EQ = ci('='),
-        C_US = ci('_'), C_DASH = ci('-'), C_DOT = ci('.'), C_STAR = ci('*'), C_PLUS = ci('+'), C_o = ci('o'),
-        C_COLON = ci(':'), C_LB = ci('['), C_RB = ci(']'), C_CARET = ci('^'), C_TILDE = ci('~'),
-        C_i = ci('i'), C_LP = ci('('), C_RP = ci(')'), C_Q = ci("'"), C_n = ci('n'), C_EXC = ci('!');
-  const SCR = [...'01#$%&*+=?@<>/\\:;'].map(ci);   // scrambled glyphs a cell shows before it resolves
-  const STAR_G = [C_DOT, C_DOT, C_Q, C_PLUS, C_DOT, C_STAR];
-
-  const LEVELS = 16;
-  const PAL = [];
-  const pal = (r, g, b) => { PAL.push([r, g, b]); return PAL.length - 1; };
-  const P_WHITE = pal(255, 255, 255), P_SCR = pal(150, 255, 210), P_STAR = pal(200, 214, 255);
-  // Aurora, one set per colour mode: [body, mid, top, lower fringe, bright lower edge].
-  const AUR = [
-    [pal(64, 255, 146), pal(118, 120, 255), pal(192, 78, 255), pal(255, 80, 196), pal(150, 255, 186)],   // green + purple
-    [pal(56, 228, 255), pal(126, 110, 255), pal(240, 84, 232), pal(255, 132, 190), pal(150, 240, 255)],  // teal + magenta
-    [pal(156, 255, 84), pal(255, 206, 96), pal(255, 64, 96), pal(255, 120, 160), pal(206, 255, 150)]     // lime + crimson
-  ];
-  const P_ESJA = pal(72, 96, 150), P_ESJA_E = pal(128, 150, 200), P_ESNOW = pal(206, 222, 248), P_FARL = pal(255, 190, 120),
-        P_BAY = pal(60, 86, 150);
-  const P_SNOW = pal(222, 232, 250), P_SNOW_D = pal(150, 170, 210);
-  const WALLS = [pal(226, 64, 56), pal(70, 126, 230), pal(244, 200, 72), pal(72, 178, 112), pal(232, 230, 220), pal(62, 176, 186)];
-  const ROOFS = [pal(206, 52, 52), pal(52, 92, 200), pal(236, 184, 52), pal(52, 146, 92), pal(96, 96, 120)];
-  const P_WIN = pal(255, 206, 120), P_WIN2 = pal(255, 236, 186), P_WOFF = pal(70, 82, 124), P_CHIM = pal(134, 120, 118),
-        P_STEAM = pal(226, 232, 244), P_LAMP = pal(255, 204, 120);
-  const P_CON = pal(232, 228, 216), P_CON_E = pal(255, 248, 234), P_BELL = pal(255, 214, 140), P_CLOCK = pal(255, 238, 172),
-        P_DOOR = pal(255, 186, 96), P_CROSS = pal(255, 246, 220), P_STEPLIT = pal(255, 214, 112);
-  const HLED = [pal(70, 112, 255), pal(56, 212, 255), pal(56, 232, 170), pal(164, 102, 255), pal(244, 82, 212), pal(255, 190, 80)];
-  const P_HFRAME = pal(156, 176, 210), P_HGLASS = pal(84, 104, 146), P_LOBBY = pal(255, 202, 124);
-  const P_STEEL = pal(192, 208, 230), P_STEEL_E = pal(232, 242, 255), P_GRAN = pal(118, 118, 132);
-  const P_EMB = pal(110, 122, 164), P_LANT = pal(255, 196, 100);
-  const P_WATER = pal(56, 90, 170), P_RIP = pal(170, 214, 255);
-  const P_BOAT = pal(232, 238, 252), P_BOAT_W = pal(255, 222, 150), P_RUN_R = pal(255, 64, 64), P_RUN_G = pal(64, 255, 128),
-        P_WHALE = pal(96, 116, 150), P_SPRAY = pal(204, 228, 255);
-  // Every colour also gets an "unlit" twin under the aurora: cool, dim stone until the floodlights come on.
-  const NBASE = PAL.length, DIM = new Uint16Array(NBASE);
-  for (let p = 0; p < NBASE; p++) {
-    const [r, g, b] = PAL[p], k = 0.42;
-    DIM[p] = pal(r * k + 100 * (1 - k), g * k + 128 * (1 - k), b * k + 164 * (1 - k));
+  // ---------- Sky / water texture: tileable value-noise fbm ----------
+  const CNX = 256, CNY = 64;
+  const NOISE = new Float32Array(CNX * CNY);
+  (function buildNoise() {
+    const r = mulberry32(1944);
+    let amp = 1, tot = 0;
+    for (let o = 0; o < 5; o++) {
+      const gx = 6 << o, gy = Math.min(3 << o, 32);
+      const lat = new Float32Array(gx * gy);
+      for (let i = 0; i < lat.length; i++) lat[i] = r();
+      for (let y = 0; y < CNY; y++) {
+        const fy = y / CNY * gy, y0 = fy | 0, ty = smooth(fy - y0), y1 = (y0 + 1) % gy;
+        for (let x = 0; x < CNX; x++) {
+          const fx = x / CNX * gx, x0 = fx | 0, tx = smooth(fx - x0), x1 = (x0 + 1) % gx;
+          const a = lat[y0 * gx + x0], b = lat[y0 * gx + x1], c = lat[y1 * gx + x0], d = lat[y1 * gx + x1];
+          NOISE[y * CNX + x] += amp * (a + (b - a) * tx + (c - a + (a - b - c + d) * tx) * ty);
+        }
+      }
+      tot += amp; amp *= 0.5;
+    }
+    let lo = 1e9, hi = -1e9;
+    for (let i = 0; i < NOISE.length; i++) { const v = NOISE[i] / tot; NOISE[i] = v; if (v < lo) lo = v; if (v > hi) hi = v; }
+    for (let i = 0; i < NOISE.length; i++) NOISE[i] = (NOISE[i] - lo) / (hi - lo);
+  })();
+  function noise(u, v) {
+    u = (u - Math.floor(u)) * CNX; v = (v - Math.floor(v)) * CNY;
+    const x0 = u | 0, y0 = v | 0, fx = u - x0, fy = v - y0;
+    const x1 = (x0 + 1) & (CNX - 1), y1 = (y0 + 1) & (CNY - 1), r0 = y0 * CNX, r1 = y1 * CNX;
+    const a = NOISE[r0 + x0], b = NOISE[r0 + x1], c = NOISE[r1 + x0], d = NOISE[r1 + x1];
+    return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
   }
 
-  // Colour strings cached per (palette entry, brightness level).
-  const NCOLOR = PAL.length * LEVELS;
-  const COLSTR = new Array(NCOLOR);
-  PAL.forEach(([r, g, b], p) => {
-    for (let l = 0; l < LEVELS; l++) {
-      // Top levels overshoot 1 and wash toward white, so lit characters read as glowing.
-      const m = 0.18 + 1.12 * l / (LEVELS - 1), w = Math.max(0, m - 1) * 170;
-      const lift = v => Math.min(255, v * m + w) | 0;
-      COLSTR[p * LEVELS + l] = `rgb(${lift(r)},${lift(g)},${lift(b)})`;
-    }
-  });
+  // ---------- Glyphs ----------
+  const CH = [' '];
+  const ci = s => { let i = CH.indexOf(s); if (i < 0) { CH.push(s); i = CH.length - 1; } return i; };
+  const set = s => Uint8Array.from([...s].map(ci));
+  const G_WATER = set('_-~=~-.~');
+  const G_RES = set('01#$%&*+=?<>/\\:;');
+  const C = {};
+  for (const s of '.:-_=~+*^/\\|#()[]<>!oO@\'`,inH%') C[s] = ci(s);
+
+  // ---------- Colours [r, g, b] ----------
+  const WHITE = [255, 255, 255];
+  // Aurora, one set per colour mode: [bright lower edge, body, upper fringe].
+  const AURC = [
+    [[176, 255, 206], [46, 248, 130], [236, 70, 220]],   // green + magenta
+    [[170, 246, 255], [40, 214, 236], [150, 86, 255]],   // teal + violet
+    [[222, 255, 156], [150, 248, 66], [255, 58, 112]]    // lime + crimson
+  ];
+  const HAZE = [70, 92, 128], ROCK = [64, 78, 116], ROCK_D = [40, 48, 78], ESNOW = [208, 222, 250], FARL = [255, 190, 120];
+  const GROUND = [118, 132, 170], SNOW = [222, 232, 250];
+  const WALLS = [[222, 62, 54], [64, 118, 226], [240, 194, 66], [66, 172, 108], [226, 226, 218], [58, 170, 180], [232, 124, 52], [176, 70, 120]];
+  const ROOFS = [[198, 50, 50], [48, 88, 196], [52, 140, 90], [86, 90, 112], [168, 60, 44]];
+  const WIN = [255, 210, 128], WIN2 = [255, 236, 186], WOFF = [36, 42, 70], CHIM = [134, 120, 118], STEAM = [226, 232, 244];
+  const LAMP = [255, 200, 118];
+  const CONC = [236, 230, 216], CONC_E = [255, 250, 238], FLOOD = [255, 222, 168], BELL = [255, 210, 130], CLOCK = [255, 240, 178],
+        DOOR = [255, 184, 96], CROSS = [255, 248, 224], STEPLIT = [255, 214, 112];
+  const HLED = [[72, 116, 255], [56, 210, 255], [56, 232, 170], [164, 102, 255], [244, 82, 212], [255, 190, 80]];
+  const HFRAME = [150, 170, 204], LOBBY = [255, 204, 128], HGLASS = [44, 58, 96];
+  const STEEL = [192, 208, 230], STEEL_E = [232, 242, 255], GRAN = [124, 124, 138];
+  const EMB = [70, 80, 112], LANT = [255, 196, 100];
+  const RIP = [170, 214, 255];
+  const BOATC = [232, 238, 252], BOAT_W = [255, 222, 150], RUN_R = [255, 64, 64], RUN_G = [64, 255, 128], WHALE = [96, 116, 150], SPRAY = [204, 228, 255];
+  const STAR = [200, 214, 255];
+  const mixc = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+  const sc = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+
+  // Colour keys: 5 bits per channel, so fillStyle changes once per quantised colour.
+  const NKEY = 32768;
+  const COLSTR = new Array(NKEY);
+  const colStr = k => COLSTR[k] || (COLSTR[k] = `rgb(${(k >> 10) * 8 + 4},${((k >> 5) & 31) * 8 + 4},${(k & 31) * 8 + 4})`);
+  const counts = new Uint32Array(NKEY);
 
   // ---------- Canvas, grid, layout ----------
   const canvas = document.getElementById('c');
   const ctx = canvas.getContext('2d');
   const hudEl = document.getElementById('hud');
   const hintEl = document.getElementById('hint');
+  const back = document.createElement('canvas'), bctx = back.getContext('2d', { willReadFrequently: true });
+  const emis = document.createElement('canvas'), ectx = emis.getContext('2d', { willReadFrequently: true });
+  const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
+  const halo = document.createElement('canvas'), hctx = halo.getContext('2d');
+  let bImg = null, eImg = null;
 
-  let W = 0, H = 0, fs = 10, cw = 6, ch = 11, cols = 0, rows = 0, hr = 0, yH = 0, port = false;
-  let cellFont = '', bgGrad = null;
-  let stampA, cchar, ccol, ckind, clb, touched, order, nT = 0, stamp = 0;
-  const counts = new Uint32Array(NCOLOR);
+  let W = 0, H = 0, fs = 9, cw = 5, ch = 10, cols = 0, rows = 0, n = 0, hr = 0, yH = 0, rb = 0, port = false;
+  let Sw = 0, sx0 = 0, cellFont = '';
+  let CR, CG, CB, CK, EMI, LAY, HSH, keys, order;
+  let AI, AR, AG, AB, aurCol, aurCR, aurCG, aurCB;
   let needResize = true, dirty = true;
-  // Landmark geometry, in cells.
+  let moonX = 0, moonY = 0, moonR = 0;
+  const U = u => sx0 + u * Sw;            // stage fraction -> px
+  const colU = u => Math.round(U(u) / cw);
+
+  // Landmark geometry, in cells (the church in metres via chS px per metre).
   let e1 = 0, eH = 0;                                              // Mount Esja: right end, height
-  let kc = 0, pr = 0, hH = 0, plat = 0, fallL = 0, fallR = 0, dropR = 0, hillL = 0;   // the hill
-  let chH = 0, tw = 0, pw = 0, chHW = 0, chTop = 0;                // Hallgrímskirkja
-  const NPIER = 5, pierH = new Int16Array(NPIER);
-  let hc0 = 0, hc1 = 0, hpH = 0, hTop = 0;                         // Harpa
+  let kc = 0, gB = 0, plat = 0, fallL = 0, fallR = 0, hillL = 0, hillR = 0;   // the hill
+  let chS = 5, chTop = 0;                                          // Hallgrímskirkja
+  let hc0 = 0, hc1 = 0, hpH = 0, hTop = 0, hexR = 16;              // Harpa
   let v0 = 0, v1 = 0, vH = 0, vTop = 0;                            // Sun Voyager
   let laneTop = 0, laneBot = 0;
-  // Sprites: every static cell of the scene, with its build time and colour group.
-  let nS = 0, sC, sR, sCh, sP, sB, sT0, sL, sG, sY, sX, sF;
-  let nSolid = 0;
-  let stars = [];
+  // Sprites: every static cell of the scene, with its lit colour, build time and light group.
+  let nS = 0, sC, sR, sCh, sRr, sGg, sBb, sE, sGrp, sT0, sOn, sL, sX, sY, sF;
   let houses = [], chims = [];
   let houseDelay = new Float32Array(0);
-  // Aurora buffers.
-  const NCURT = 2;
-  let aurB, aurR, aurColMax;
 
-  const G_STATIC = 0, G_WIN = 1, G_HOUSE = 2, G_CH = 3, G_HARPA = 4, G_HFRAME = 5, G_VOY = 6, G_LANT = 7, G_LAMP = 8;
-  const F_HALO = 1, F_EDGE = 2, F_WIN = 4, F_TIP = 8, F_CLOCK = 16;
+  const G_ESJA = 0, G_HILL = 1, G_WIN = 2, G_HOUSE = 3, G_CH = 4, G_HARPA = 5, G_HFRAME = 6, G_VOY = 7, G_LANT = 8, G_LAMP = 9, G_STATIC = 10;
+  const F_EDGE = 2, F_WIN = 4, F_TIP = 8, F_CLOCK = 16, F_SNOW = 32;
 
   function resize() {
     needResize = false;
@@ -255,405 +276,437 @@
     canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    fs = clamp(Math.round(Math.min(W, H) / 90), 7, 13);
+    fs = clamp(Math.round(Math.min(W, H * 1.2) / 108), 7, 11);
     cellFont = `${fs}px ${MONO}`;
     ctx.font = cellFont;
     cw = ctx.measureText('M').width || fs * 0.6;
     ch = Math.round(fs * 1.15);
     cols = Math.ceil(W / cw);
     rows = Math.ceil(H / ch);
+    n = cols * rows;
     port = W / H < 0.9;
-    hr = Math.round(H * (port ? 0.66 : 0.64) / ch);
+    hr = Math.round(H * (port ? 0.64 : 0.655) / ch);
     yH = hr * ch;
-    const n = cols * rows;
-    stampA = new Uint32Array(n);
-    cchar = new Uint8Array(n); ccol = new Uint16Array(n); ckind = new Uint8Array(n); clb = new Float32Array(n);
-    touched = new Int32Array(n); order = new Int32Array(n); stamp = 0;
-    aurB = new Float32Array(cols * hr); aurR = new Uint8Array(cols * hr); aurColMax = new Float32Array(cols);
+    rb = hr - 2;
+    Sw = Math.min(W, H * 1.62);
+    sx0 = (W - Sw) / 2;
 
-    bgGrad = ctx.createLinearGradient(0, 0, 0, H);
-    bgGrad.addColorStop(0, '#020812');
-    bgGrad.addColorStop(0.3, '#04121c');    // a faint green cast from the aurora
-    bgGrad.addColorStop(0.58, '#0a1630');
-    bgGrad.addColorStop(0.64, '#0a1128');
-    bgGrad.addColorStop(1, '#02050e');
+    CR = new Float32Array(n); CG = new Float32Array(n); CB = new Float32Array(n);
+    CK = new Uint8Array(n); EMI = new Uint8Array(n); LAY = new Uint8Array(n);
+    keys = new Uint16Array(n); order = new Int32Array(n);
+    HSH = new Uint8Array(n);
+    const r = mulberry32(77);
+    for (let i = 0; i < n; i++) HSH[i] = (r() * 256) | 0;
+    const na = cols * hr;
+    AI = new Float32Array(na); AR = new Float32Array(na); AG = new Float32Array(na); AB = new Float32Array(na);
+    aurCol = new Float32Array(cols); aurCR = new Float32Array(cols); aurCG = new Float32Array(cols); aurCB = new Float32Array(cols);
+    back.width = cols; back.height = rows; bImg = bctx.createImageData(cols, rows);
+    emis.width = cols; emis.height = rows; eImg = ectx.createImageData(cols, rows);
+    glow.width = cols; glow.height = rows; halo.width = cols; halo.height = rows;
 
-    makeHalos();
     buildScene();
     dirty = true;
   }
 
   // ---------- Scene construction ----------
   let A = null;
-  function add(L, col, row, chr, p, b, t0, g, y, x, f) {
-    if (col < -4 || col >= cols + 4 || row < 0 || row >= rows) return;
-    A.c.push(col); A.r.push(row); A.ch.push(chr); A.p.push(p); A.b.push(b); A.t0.push(t0);
-    A.l.push(L); A.g.push(g || 0); A.y.push(y || 0); A.x.push(x || 0); A.f.push(f || 0);
+  function add(L, c, r, g, rgb, e, grp, t0, on, x, y, f) {
+    if (c < -8 || c >= cols + 8 || r < 0 || r >= hr) return;
+    A.c.push(c); A.r.push(r); A.g.push(g); A.R.push(rgb[0]); A.G.push(rgb[1]); A.B.push(rgb[2]); A.e.push(e || 0);
+    A.grp.push(grp); A.t0.push(t0); A.on.push(on || 0); A.l.push(L); A.x.push(x || 0); A.y.push(y || 0); A.f.push(f || 0);
   }
 
   function buildScene() {
-    A = { c: [], r: [], ch: [], p: [], b: [], t0: [], l: [], g: [], y: [], x: [], f: [] };
-    // Layout (fractions of the width). Left: Mount Esja across the bay with the Sun Voyager on the shore.
-    // Centre-right: Hallgrímskirkja on its hill above the town. Desktop: Harpa on the right of the harbour;
-    // portrait: the hill rises higher and Harpa sits at the waterline below the church's right wing.
-    kc = Math.round(cols * (port ? 0.63 : 0.64));
-    chH = Math.round(yH * (port ? 0.55 : 0.62) / ch);
-    // Tower front ~0.2 of the height; each stepped wing ~0.26 of the height, in six basalt piers.
-    // Slim tower front (~0.15 of the height); each wing ~1.7x the tower's width, in five basalt piers.
-    tw = Math.max(3, Math.round(0.075 * chH * ch / cw));
-    pw = Math.max(2, Math.round(1.7 * (2 * tw + 1) / NPIER));
-    chHW = tw + NPIER * pw;
-    hH = Math.round(yH * (port ? 0.18 : 0.13) / ch);
-    pr = hr - 1 - hH;
-    chTop = pr - chH;
-    plat = chHW + (port ? 1 : 3);
-    fallL = Math.round(cols * (port ? 0.12 : 0.22));
-    fallR = Math.round(cols * (port ? 0.1 : 0.2));
-    dropR = port ? 0.55 : 0.75;
-    hillL = kc - plat - fallL;
-    if (port) { hc0 = Math.round(cols * 0.5); hc1 = Math.round(cols * 0.985); }
-    else { hc0 = Math.round(cols * 0.79); hc1 = Math.round(cols * 0.985); }
-    hpH = Math.round((hc1 - hc0) * cw / 2.3 / ch);
-    if (port) hpH = Math.min(hpH, hH - 1);
-    hpH = Math.max(6, hpH);
-    v0 = Math.round(cols * (port ? 0.02 : 0.05)); v1 = Math.round(cols * (port ? 0.25 : 0.22));
-    vH = Math.max(port ? 7 : 6, Math.round((v1 - v0) * cw * 0.42 / ch));
-    e1 = Math.round(cols * (port ? 0.55 : 0.56));
-    eH = Math.max(6, Math.round(yH * (port ? 0.17 : 0.22) / ch));
+    A = { c: [], r: [], g: [], R: [], G: [], B: [], e: [], grp: [], t0: [], on: [], l: [], x: [], y: [], f: [] };
+    // Landscape: Mount Esja across the bay on the left with the Sun Voyager on the shore, Hallgrímskirkja
+    // on its hill right of centre above the town, Harpa on the right of the harbour. Portrait: the church
+    // stands in the middle, Harpa at the waterline below its right wing.
+    let hillH;
+    if (!port) {
+      kc = colU(0.6);
+      chS = Math.min(0.475 * H / 74.5, 0.34 * Sw / 62);
+      hillH = Math.max(4, Math.round(H * 0.1 / ch));
+      hc0 = colU(0.765); hc1 = Math.min(cols - 1, colU(0.995));
+      hpH = Math.max(6, Math.round(H * 0.2 / ch));
+      v0 = colU(0.05); v1 = v0 + VOY[3].length - 1; vH = Math.max(5, Math.round(H * 0.06 / ch));
+      e1 = colU(0.62); eH = Math.max(7, Math.round(H * 0.17 / ch));
+      moonX = U(0.2); moonY = H * 0.11;
+    } else {
+      kc = colU(0.5);
+      chS = Math.min(0.4 * H / 74.5, 0.74 * Sw / 62);
+      hillH = Math.max(4, Math.round(H * 0.085 / ch));
+      hc0 = colU(0.6); hc1 = Math.min(cols - 1, colU(0.985));
+      hpH = Math.max(6, Math.round(H * 0.085 / ch));
+      v0 = colU(0.04); v1 = v0 + VOY[3].length - 1; vH = Math.max(5, Math.round(H * 0.04 / ch));
+      e1 = colU(0.8); eH = Math.max(6, Math.round(H * 0.11 / ch));
+      moonX = U(0.82); moonY = H * 0.1;
+    }
+    moonR = Math.max(ch * 2, Math.min(W, H) * (port ? 0.045 : 0.04));
+    gB = rb - hillH;
+    const halfC = Math.ceil(31 * chS / cw);
+    plat = halfC + 3;
+    fallL = Math.round(cols * (port ? 0.2 : 0.24));
+    fallR = Math.round(cols * (port ? 0.2 : 0.17));
+    hillL = kc - plat - fallL; hillR = kc + plat + fallR;
 
     buildEsja();
     buildHill();
     buildHouses();
     buildChurch();
+    buildFront();
     buildShore();
     buildHarpa();
     buildVoyager();
 
     nS = A.c.length;
-    sC = Int16Array.from(A.c); sR = Int16Array.from(A.r); sCh = Uint8Array.from(A.ch); sP = Uint16Array.from(A.p);
-    sB = Float32Array.from(A.b); sT0 = Float32Array.from(A.t0); sL = Uint8Array.from(A.l); sG = Uint8Array.from(A.g);
-    sY = Float32Array.from(A.y); sX = Int16Array.from(A.x); sF = Uint8Array.from(A.f);
-    nSolid = 0;
-    for (let i = 0; i < nS; i++) if (sCh[i] !== C_SP) nSolid++;
+    sC = Int16Array.from(A.c); sR = Int16Array.from(A.r); sCh = Uint8Array.from(A.g);
+    sRr = Float32Array.from(A.R); sGg = Float32Array.from(A.G); sBb = Float32Array.from(A.B); sE = Uint8Array.from(A.e.map(v => clamp(v, 0, 255)));
+    sGrp = Uint8Array.from(A.grp); sT0 = Float32Array.from(A.t0); sOn = Float32Array.from(A.on); sL = Uint8Array.from(A.l);
+    sX = Float32Array.from(A.x); sY = Float32Array.from(A.y); sF = Uint8Array.from(A.f);
     A = null;
     houseDelay = new Float32Array(houses.length).fill(-1);
-
-    // Stars: sparse, so the aurora stays the star of the sky.
-    const r2 = mulberry32(7);
-    stars = [];
-    const ns = Math.round(cols * hr * 0.008);
-    for (let i = 0; i < ns; i++) {
-      const c = (r2() * cols) | 0, r = (r2() * (hr - eH - 4)) | 0;
-      stars.push({ c, r, g: STAR_G[(r2() * STAR_G.length) | 0], ph: r2() * 6.283, sp: 0.5 + r2() * 1.8, b: 0.3 + 0.5 * r2() });
-    }
     laneTop = hr + 3;
     laneBot = Math.max(laneTop + 2, hr + Math.round((rows - hr) * 0.42));
   }
 
   // Mount Esja: a long, flat-topped basalt massif; a steep western shoulder, a plateau, a long fall eastward.
+  // A long table mountain: a rounded western shoulder, a gently undulating top, a long, easy fall eastward.
   function esjaProf(u) {
     let h;
     if (u < 0) h = 0.55;
-    else if (u < 0.12) h = 0.55 + 0.45 * smooth(u / 0.12);                  // steep western shoulder
-    else if (u < 0.2) h = 1 - 0.16 * smooth((u - 0.12) / 0.08);            // a notch behind the summit
-    else if (u < 0.66) h = 0.86 - 0.3 * (u - 0.2) / 0.46 + 0.06 * Math.sin(u * 19);   // long, gently falling top
-    else h = 0.56 * (1 - smooth((u - 0.66) / 0.34));
-    return Math.max(0, h + 0.1 * (vnoise(u * 14, 4) - 0.5) + 0.04 * (vnoise(u * 40, 9) - 0.5));
+    else if (u < 0.14) h = 0.55 + 0.45 * smooth(u / 0.14);
+    else if (u < 0.64) h = 1 - 0.22 * (u - 0.14) / 0.5 + 0.035 * Math.sin(u * 15 + 0.6);
+    else h = 0.78 * (1 - smooth((u - 0.64) / 0.36));
+    return Math.max(0, h + 0.04 * (vnoise(u * 5, 4) - 0.5));
   }
-  const esjaTop = c => hr - 2 - esjaProf((c + 2) / (e1 + 2)) * eH;
+  const esjaTop = c => rb - esjaProf((c + 4) / (e1 + 4)) * eH;
   function buildEsja() {
-    for (let c = -3; c <= e1 + 1; c++) {
-      const top = Math.round(esjaTop(c));
+    for (let c = -6; c <= e1 + 6; c++) {
+      const tf = esjaTop(c), top = Math.floor(tf);
+      if (top > rb) continue;
       const tb = T.ESJA + clamp(c / Math.max(1, e1), 0, 1) * T.ESJA_DUR * 0.7;
-      const delta = esjaTop(c - 1) - esjaTop(c + 1);
-      const gully = hash2(c, 41) < 0.42, gl = 0.18 + 0.4 * hash2(c, 17);
-      for (let r = top; r <= hr - 2; r++) {
-        const tj = tb + (r - top) / Math.max(1, hr - top) * 0.3 + hash2(c, r) * 0.1;
+      const slope = (esjaTop(c + 1) - esjaTop(c - 1)) / 2;    // rows per column; > 0: falling toward the east
+      const lit = clamp(0.6 - slope * 0.8, 0.3, 1);
+      const gLen = hash2(c, 41) < 0.35 ? 0.1 + 0.35 * hash2(c, 17) : 0;
+      const depth = Math.max(1, rb - top);
+      for (let r = top; r <= rb; r++) {
+        const k = (r - top) / depth, dr = r - top;
+        const tj = tb + k * 0.35 + hash2(c, r) * 0.1;
         if (r === top) {
-          add(0, c, r, Math.abs(delta) < 0.45 ? C_US : delta > 0 ? C_SL : C_BS, P_ESNOW, 0.74, tj, G_STATIC);
+          // The ridge glyph follows the true line: where it crosses the cell and how steeply.
+          const f = tf - top;
+          let chr;
+          if (slope <= -0.45) chr = C['/'];
+          else if (slope >= 0.45) chr = C['\\'];
+          else chr = f < 0.3 ? C['-'] : f < 0.72 ? C['_'] : C['.'];
+          add(0, c, r, chr, sc(ESNOW, 0.62), 0, G_ESJA, tj, 0, c, 0, F_SNOW);
           continue;
         }
-        const k = (r - top) / Math.max(1, hr - 2 - top);
-        // Snow in the gullies: vertical streaks hanging from the ridge; a faint blue mass fading toward the foot.
-        if (gully && k < gl) add(0, c, r, C_Q, P_ESNOW, 0.5 - 0.6 * k, tj, G_STATIC);
-        else if (r === hr - 2 && hash2(c * 3, 9) < 0.07) add(0, c, r, C_DOT, P_FARL, 0.6, tj + 0.5, G_LAMP, 0.1 + hash2(c, 2), 0, 0);
-        else add(0, c, r, (r + c) & 1 ? C_DOT : C_SP, P_ESJA, 0.24 - 0.1 * k, tj, G_STATIC);   // a calm, even mass
+        if (r >= rb - 1 && hash2(c * 3, r) < 0.09) { add(0, c, r, C['.'], FARL, 90, G_LAMP, tj + 0.5, 0, 0, 0.1 + hash2(c, 2)); continue; }
+        // Distant and hazy: a calm fill, a faint snow line under the ridge and the odd snowy gully.
+        const snow = dr === 1 || (k < gLen && vnoise(c * 0.6, r * 0.3) > 0.4);
+        const b = (0.8 + 0.2 * lit) * (0.93 + 0.07 * vnoise(c * 0.2, r * 0.4));
+        if (snow) add(0, c, r, dr === 1 ? C['.'] : C["'"], sc(mixc(ESNOW, HAZE, 0.3), 0.52 * b), 0, G_ESJA, tj, 0, c, 0, F_SNOW);
+        else add(0, c, r, k > 0.55 ? C['.'] : C[':'], sc(mixc(ROCK, HAZE, 0.35 + 0.45 * k), 0.9 * b), 0, G_ESJA, tj, 0, c);
       }
-    }
-    // The far side of the bay, between Esja's foot and the near shore.
-    for (let c = -3; c < cols + 3; c++) {
-      if (c >= hillL) break;
-      add(0, c, hr - 1, (c & 3) ? C_DASH : C_DOT, P_BAY, 0.26, T.ESJA + 0.2 + c / cols, G_STATIC);
     }
   }
 
   // Skólavörðuholt: the snowy hill the church stands on, falling to the harbour on both sides.
   function hillTop(c) {
     const d = c - kc, ad = Math.abs(d);
-    if (ad <= plat) return pr;
-    if (d < 0) return pr + (hr - 1 - pr) * smooth((ad - plat) / Math.max(1, fallL));
-    return pr + (hr - 1 - pr) * smooth((ad - plat) / Math.max(1, fallR)) * dropR;
+    if (ad <= plat) return gB + 1;
+    if (d < 0) return gB + 1 + (rb - gB - 1) * smooth((ad - plat) / Math.max(1, fallL));
+    return gB + 1 + (rb - gB - 1) * smooth((ad - plat) / Math.max(1, fallR));
   }
   function buildHill() {
-    for (let c = hillL; c < cols + 3; c++) {
+    for (let c = hillL - 2; c <= hillR + 2; c++) {
       const top = Math.round(hillTop(c));
-      const tb = T.TOWN + clamp((c - hillL) / Math.max(1, cols - hillL), 0, 1) * T.TOWN_DUR * 0.4;
-      const delta = hillTop(c - 1) - hillTop(c + 1);
-      for (let r = top; r <= hr - 1; r++) {
-        const tj = tb + (r - top) * 0.04 + hash2(c, r) * 0.1;
-        if (r === top) { add(1, c, r, Math.abs(delta) < 0.45 ? C_US : delta > 0 ? C_SL : C_BS, P_SNOW, 0.56, tj, G_STATIC); continue; }
+      const tb = T.TOWN + clamp((c - hillL) / Math.max(1, hillR - hillL), 0, 1) * T.TOWN_DUR * 0.4;
+      for (let r = top; r <= rb; r++) {
+        const tj = tb + (r - top) * 0.03 + hash2(c, r) * 0.1;
+        if (r === top) { add(1, c, r, C['_'], sc(SNOW, 0.62), 0, G_HILL, tj); continue; }
         const h = hash2(c * 5, r * 7);
-        if (h < 0.04) add(1, c, r, C_DOT, P_LAMP, 0.7, tj, G_LAMP, 0.2 + hash2(r, c) * 0.8, 0, F_HALO);
-        else if (h < 0.16) add(1, c, r, C_DOT, P_SNOW_D, 0.3, tj, G_STATIC);
-        else add(1, c, r, C_SP, 0, 0, tj, G_STATIC);
+        if (h < 0.05) add(1, c, r, C['.'], LAMP, 110, G_LAMP, tj, 0, 0, 0.2 + hash2(r, c) * 0.8);
+        else add(1, c, r, h < 0.5 ? C[':'] : C['.'], sc(GROUND, 0.3 + 0.12 * vnoise(c * 0.4, r * 0.5)), 0, G_HILL, tj);
       }
     }
   }
 
-  // Corrugated-iron houses: coloured walls with ribbing, snowy pitched roofs, chimneys, warm windows.
+  // Corrugated-iron houses: coloured ribbed walls, pitched roofs with snow, chimneys, warm windows.
   function buildHouses() {
     houses = []; chims = [];
     const r = mulberry32(354);
-    const tiers = [];
-    for (let b = pr + 2; b < hr - 1; b += 3) tiers.push(b);
-    tiers.push(hr - 1);
-    for (const b of tiers) {
-      let c = hillL + 1 + ((r() * 4) | 0);
-      while (c < cols + 2) {
-        const w = 5 + ((r() * 4) | 0), wallH = 2 + (r() < 0.35 ? 1 : 0);
-        const gable = r() < 0.35;
-        const rh = gable ? Math.ceil(w / 2) : 2;
-        const c0 = c, c1 = c + w - 1, cx = (c0 + c1) / 2;
-        const top = b - wallH - rh;
-        const gt = hillTop(cx);
-        // The house stands on the hill (or in front of its slope), never in front of the church.
-        const ok = gt <= b + 0.5 && (b === hr - 1 || gt >= b - 4) &&
-          !(c1 + 2 >= kc - chHW && c0 - 2 <= kc + chHW && top <= pr + 1);
-        if (ok) house(c0, c1, b, wallH, rh, gable, r);
-        c += w + 1 + ((r() * 2) | 0);
+    const chL = kc - plat + 1, chR = kc + plat - 1;
+    // Tiers from the top of the hill down to the shore; the lower (nearer) tiers are drawn last.
+    for (let b = gB + 3; b <= rb - 2; b += 2 + (r() < 0.3 ? 1 : 0)) {
+      let c = hillL - 2 + ((r() * 4) | 0);
+      while (c < hillR + 2) {
+        const w = 5 + ((r() * 5) | 0), wallH = 2 + (r() < 0.45 ? 1 : 0);
+        let gable = r() < 0.45, rh = gable ? 2 + (w > 7 ? 1 : 0) : 1 + (r() < 0.5 ? 1 : 0), wh = wallH;
+        const c0 = c, c1 = c + w - 1;
+        // In front of the church the houses stay low, so its doorway and wings stay clear.
+        if (c1 >= chL && c0 <= chR) { wh = 2; gable = false; rh = Math.min(rh, Math.max(0, b - wh - gB)); }
+        const ok = rh > 0 && hillTop(c0) <= b + 0.5 && hillTop(c1) <= b + 0.5 && hillTop((c0 + c1) / 2) >= b - wh - 1;
+        if (ok) house(1, c0, c1, b, wh, rh, gable, r);
+        c += w + (r() < 0.25 ? 1 : 0);
       }
     }
   }
-  function house(c0, c1, b, wallH, rh, gable, r) {
+  function house(L, c0, c1, b, wallH, rh, gable, r) {
     const hi = houses.length;
-    const wp = WALLS[(r() * WALLS.length) | 0], rp = ROOFS[(r() * ROOFS.length) | 0];
-    const cx = (c0 + c1) / 2, xf = clamp((cx - hillL) / Math.max(1, cols - hillL), 0, 1);
+    const wc = WALLS[(r() * WALLS.length) | 0], rc = ROOFS[(r() * ROOFS.length) | 0];
+    const cx = (c0 + c1) / 2, xf = clamp(cx / cols, 0, 1);
     const tH = k => T.TOWN + 0.4 + xf * T.TOWN_DUR * 0.6 + k * 0.06 + hash2(c0, k) * 0.08;
     const lo = 0.1 + xf * 0.6 + r() * 0.3;      // lights come on in a loose sweep across town
-    houses.push({ c0, c1, cx, b, top: b - wallH - rh });
-    const HA = (c, rr, k, chr, p, bb, f) => add(1, c, rr, chr, p, bb, tH(k), G_HOUSE, lo, hi, f);
+    const top = b - wallH - rh + 1;
+    houses.push({ c0, c1, cx, b, top, L });
+    const tone = 0.62 + 0.16 * r();
+    const winCols = new Set();
+    for (let c = c0 + 1 + (r() < 0.5 ? 1 : 0); c < c1; c += 2 + ((r() * 2) | 0)) winCols.add(c);
+    const doorC = c0 + 1 + ((r() * Math.max(1, c1 - c0 - 1)) | 0);
     for (let k = 0; k < wallH; k++) {
       const rr = b - k;
       for (let c = c0; c <= c1; c++) {
-        if (c === c0 || c === c1) { HA(c, rr, k, C_BAR, wp, 0.6, 0); continue; }
-        const win = k === wallH - 1 - (wallH > 2 ? 1 : 0) || (k === 0 && wallH === 2 && (c - c0) % 4 === 2);
-        if (win && (c - c0) % 2 === 0 && c < c1 - 0) {
-          add(1, c, rr, C_HASH, P_WIN, 0.8, tH(k), G_WIN, lo + hash2(c, rr) * 1.2, hi * 2 + (hash2(c * 3, rr) < 0.72 ? 1 : 0), 0);
-        } else HA(c, rr, k, (c - c0) & 1 ? C_BAR : C_COLON, wp, (c - c0) & 1 ? 0.42 : 0.3, 0);
+        const edge = c === c0 || c === c1;
+        if (!edge && winCols.has(c) && (k > 0 || wallH === 2) && !(k === 0 && c === doorC)) {
+          const lit = r() < 0.7;
+          add(L, c, rr, C['#'], WIN, 110, G_WIN, tH(k), lit ? T.LIGHTS + lo + r() * 1.4 : 1e9, hi, r(), F_WIN);
+          continue;
+        }
+        if (k === 0 && c === doorC && wallH > 2) { add(L, c, rr, C['['], sc(wc, 0.5), 0, G_HOUSE, tH(k), 0, hi, lo); continue; }
+        // Corrugated iron: vertical ribs in alternating light and shade.
+        const rib = ((c - c0) & 1) ? 1 : 0.84, side = c === c1 ? 0.62 : c === c1 - 1 ? 0.82 : c === c0 ? 1.08 : 1;
+        add(L, c, rr, C['|'], sc(wc, tone * rib * side * 0.85), 0, G_HOUSE, tH(k), 0, hi, lo);
       }
     }
-    if (gable) {
-      // Gable end facing us: roof edges with snow, the triangle in the wall colour, a small attic window.
-      for (let k = 0; k < rh; k++) {
-        const rr = b - wallH - k, a = c0 + k, z = c1 - k;
-        if (a > z) break;
-        for (let c = a; c <= z; c++) {
-          if (a === z) { HA(c, rr, wallH + k, C_CARET, P_SNOW, 0.8, 0); continue; }
-          if (c === a) { HA(c, rr, wallH + k, C_SL, P_SNOW, 0.72, 0); continue; }
-          if (c === z) { HA(c, rr, wallH + k, C_BS, P_SNOW, 0.72, 0); continue; }
-          if (k === 0) { HA(c, rr, wallH + k, C_EQ, rp, 0.55, 0); continue; }
-          if (k === 1 && Math.abs(c - cx) < 0.6) { add(1, c, rr, C_o, P_WIN, 0.8, tH(wallH + k), G_WIN, lo + 0.5, hi * 2 + 1, 0); continue; }
-          HA(c, rr, wallH + k, C_BAR, wp, 0.36, 0);
-        }
+    // Roof: overhanging eaves, coloured roofing under a coat of snow on the upper rows.
+    for (let k = 0; k < rh; k++) {
+      const rr = b - wallH - k;
+      const a = gable ? c0 - 1 + k : c0 - 1 + (k > 0 ? 1 : 0), z = gable ? c1 + 1 - k : c1 + 1 - (k > 0 ? 1 : 0);
+      if (a > z) break;
+      for (let c = a; c <= z; c++) {
+        const snowy = k === rh - 1 || (k > 0 && hash2(c, rr) < 0.4);
+        let chr = C['='], col = snowy ? sc(SNOW, 0.72) : sc(rc, 0.7);
+        if (c === a) chr = C['/']; else if (c === z) chr = C['\\'];
+        if (a === z) { chr = C['^']; col = sc(SNOW, 0.78); }
+        if (!gable && k === rh - 1 && c > a && c < z) chr = C['_'];
+        add(L, c, rr, chr, col, 0, G_HOUSE, tH(wallH + k), 0, hi, lo, snowy ? F_SNOW : 0);
       }
-    } else {
-      // Eave side facing us: a coloured roof strip under a line of snow along the ridge.
-      for (let k = 0; k < rh; k++) {
-        const rr = b - wallH - k, a = c0 - 1 + k, z = c1 + 1 - k;
-        for (let c = a; c <= z; c++) {
-          if (c === a) { HA(c, rr, wallH + k, C_SL, k === rh - 1 ? P_SNOW : rp, 0.7, 0); continue; }
-          if (c === z) { HA(c, rr, wallH + k, C_BS, k === rh - 1 ? P_SNOW : rp, 0.7, 0); continue; }
-          if (k === rh - 1) HA(c, rr, wallH + k, C_US, P_SNOW, 0.72, 0);
-          else HA(c, rr, wallH + k, C_EQ, rp, 0.58, 0);
-        }
+    }
+    if (r() < 0.6) {
+      const cc = Math.round(c0 + 1 + r() * Math.max(0, c1 - c0 - 2));
+      const cr = gable ? b - wallH - 2 : top - 1;
+      if (cr >= 1 && (!gable || (rh >= 3 && Math.abs(cc - cx) < rh - 1.5))) {
+        add(L, cc, cr, C['#'], CHIM, 0, G_HOUSE, tH(wallH + rh), 0, hi, lo);
+        chims.push({ c: cc, r: cr - 1, h: hi, L });
       }
-      const cc = Math.round(c0 + (c1 - c0) * 0.72), cr = b - wallH - rh;
-      HA(cc, cr, wallH + rh, C_n, P_CHIM, 0.55, 0);
-      chims.push({ c: cc, r: cr - 1, h: hi });
     }
   }
 
-  // Hallgrímskirkja: the tall central tower with a clock and pointed spire, and the stepped basalt-column wings.
+  // ---------- Hallgrímskirkja, in metres: 74.5 m tower, stepped concrete wings of basalt columns ----------
+  const CH_H = 74.5, CORE = 3.2, RIBS = [[5.0, 60], [6.8, 56], [8.6, 51]], NWC = 10, WING = 31;
+  const WCW = (WING - 8.6) / NWC;
+  // The wings fall in a concave cascade: high beside the tower, then long and low toward the ends.
+  const wingTop = j => 8.5 + 26 * Math.pow(1 - (j + 0.5) / NWC, 3.2);
+  // Height of the roofline at |X| = ax (columns only, the spire above the core handled separately).
+  function chColTop(ax) {
+    if (ax <= CORE) return 62;
+    for (const [x1, h] of RIBS) if (ax <= x1) return h;
+    if (ax <= WING) return wingTop(Math.min(NWC - 1, Math.floor((ax - 8.6) / WCW)));
+    return -1;
+  }
+  const spireW = Y => CORE * (1 - (Y - 62) / 9.6);
+  function chTopAt(ax) {
+    if (ax <= 0.45) return CH_H;
+    if (ax <= CORE) return Math.max(62, 62 + 9.6 * (1 - ax / CORE));
+    return chColTop(ax);
+  }
+  // Column boundaries (for the grooves between the basalt columns).
+  const BOUNDS = [CORE, 5.0, 6.8, 8.6];
+  for (let j = 1; j <= NWC; j++) BOUNDS.push(8.6 + j * WCW);
   function buildChurch() {
-    // Pier heights (fraction of the full height), innermost first: a concave cascade.
-    for (let i = 0; i < NPIER; i++) pierH[i] = Math.max(2, Math.round((0.07 + 0.33 * Math.pow(1 - i / (NPIER - 1), 1.9)) * chH));
-    const tC = (k, d) => T.CHURCH + (k / chH) * T.CHURCH_DUR * 0.9 + Math.abs(d) / chHW * 0.18 + hash2(d + 300, k) * 0.07;
-    // sY = lighting order for a tap: outer piers first, then up the tower; x = 0.
-    const CA = (d, k, chr, p, b, seq, f) => add(1, kc + d, pr - k, chr, p, b, tC(k, d), G_CH, seq, 0, f);
-    // Wings.
-    for (const s of [-1, 1]) {
-      for (let i = 0; i < NPIER; i++) {
-        const h = pierH[i], seq = (NPIER - 1 - i) * 0.08;
-        for (let j = 0; j < pw; j++) {
-          const d = s * (tw + 1 + i * pw + j);
-          const outer = j === pw - 1;
-          for (let k = 0; k < h; k++) {
-            if (k === h - 1) { CA(d, k, C_US, P_CON_E, 0.72, seq, F_EDGE); continue; }
-            if (outer) CA(d, k, C_BAR, P_CON_E, 0.66, seq, F_EDGE);
-            else CA(d, k, j === 0 && i > 0 ? C_BAR : C_COLON, P_CON, j === 0 && i > 0 ? 0.5 : 0.4, seq, 0);
+    const S = chS, mx = cw / S, my = ch / S;
+    const half = Math.ceil(WING / mx) + 1, topRow = gB - Math.ceil(CH_H / my) - 2;
+    let minR = gB;
+    for (let r = gB; r >= Math.max(0, topRow); r--) {
+      const Y = (gB + 0.5 - r) * my;
+      for (let d = -half; d <= half; d++) {
+        const X = d * mx, ax = Math.abs(X), c = kc + d;
+        const colTop = chColTop(ax);
+        let chr = -1, col = CONC, b = 1, e = 0, f = 0;
+        let seq = 0.5 + 0.5 * Y / CH_H;
+        // Cross.
+        if (Y > 71.6) {
+          if (Y > CH_H + my * 0.5) continue;
+          const bar = Math.abs(Y - 73.2) < my * 0.5;
+          if (ax < mx * 0.5) chr = bar ? C['+'] : C['|'];
+          else if (bar && ax < 1.3 + mx * 0.3) chr = C['-'];
+          else continue;
+          col = CROSS; e = 120; f = F_TIP; seq = 1;
+        } else if (Y > 62 && ax <= CORE) {
+          // Spire: a slim concrete pyramid over the clock stage.
+          const w = spireW(Y);
+          if (ax > w + mx * 0.3) continue;
+          const edge = ax + mx * 0.7 > w;
+          chr = edge && ax > mx * 0.4 ? (X < 0 ? C['/'] : C['\\']) : ax < mx * 0.5 ? C['|'] : C['#'];
+          b = (edge ? 0.95 : 0.82) - 0.1 * (Y - 62) / 10;
+          if (edge) f = F_EDGE;
+        } else {
+          if (colTop < 0 || Y > colTop + my * 0.3) continue;
+          // Which column, and are we on a groove between columns?
+          let groove = false;
+          for (const bx of BOUNDS) if (Math.abs(ax - bx) < mx * 0.5) { groove = true; break; }
+          const outer = ax > WING - mx * 0.6;
+          const cap = Y + my > colTop + my * 0.3;           // the cell above is outside: the column's flat top
+          const lift = (0.98 - 0.26 * Y / CH_H) * (1 - 0.22 * clamp((ax - 8.6) / 22, 0, 1));   // floodlit from below, the tower brightest
+          col = mixc(CONC, FLOOD, 0.45 * clamp(1 - Y / 26, 0, 1));
+          if (cap) { chr = C['=']; col = CONC_E; b = 1.0; f = F_EDGE; e = 20; }
+          else if (outer) { chr = C['|']; col = CONC_E; b = 0.9 * lift; f = F_EDGE; }
+          else if (groove) { chr = C['|']; b = 0.5 * lift; }
+          else {
+            chr = C['#'];
+            // Rounded column faces: a touch brighter mid-column.
+            let u = 0.5;
+            for (let q = 0; q < BOUNDS.length - 1; q++) if (ax >= BOUNDS[q] && ax < BOUNDS[q + 1]) { u = (ax - BOUNDS[q]) / (BOUNDS[q + 1] - BOUNDS[q]); break; }
+            b = lift * (0.84 + 0.14 * Math.sin(u * Math.PI));
+          }
+          if (ax <= CORE) {
+            // Tower front: arched door, a slit of windows, belfry louvres, the clock.
+            const dw = 1.7, dh = 4.4 + 1.3 * Math.sqrt(Math.max(0, 1 - (ax / dw) ** 2));
+            if (ax < dw && Y < dh) { chr = C['#']; col = DOOR; b = 1; e = 150; f = F_WIN; }
+            else if (ax < dw + mx && Y < dh + my * 0.8 && Y > 1.5) { chr = X < -mx * 0.3 ? C['('] : X > mx * 0.3 ? C[')'] : C['^']; col = CONC_E; b = 1; f = F_EDGE; }
+            else if (ax < mx * 0.5 && Y > 9 && Y < 42) { chr = C['!']; col = BELL; b = 0.9; e = 90; f = F_WIN; }
+            else if (ax < 2.2 && Y > 45 && Y < 53 && !groove) { if (r & 1) { chr = C['=']; col = BELL; b = 0.85; e = 80; f = F_WIN; } }
+            else if (Math.abs(Y - 57) < my * 0.55 && ax < 2.1) { chr = X < -mx * 0.6 ? C['('] : X > mx * 0.6 ? C[')'] : C['o']; col = CLOCK; b = 1; e = 170; f = F_CLOCK; }
+          } else if (ax > 8.6) {
+            seq = (NPIER - 1 - Math.min(NPIER - 1, Math.floor((ax - 8.6) / (WING - 8.6) * NPIER))) * 0.08;
           }
         }
+        const t0 = T.CHURCH + (Y / CH_H) * T.CHURCH_DUR * 0.9 + ax / WING * 0.18 + hash2(d + 300, r) * 0.07;
+        add(1, c, r, chr, sc(col, b), e, G_CH, t0, 0, 0, seq, f);
+        if (r < minR) minR = r;
       }
     }
-    // The tower continues the cascade: its outer ribs stop at ~0.6, the next at ~0.7 and the core rises to the
-    // clock at ~0.78, then the slender pointed spire. Arched door, a slit of windows, belfry louvres.
-    const coreW = Math.max(1, Math.round(tw * 0.4)), midW = Math.max(coreW + 1, Math.round(tw * 0.7));
-    const kO = Math.round(chH * 0.5), kM = Math.round(chH * 0.6), kC = Math.round(chH * 0.72);
-    const kB0 = Math.round(chH * 0.62), kB1 = kC - 3, kClk = kC - 2;
-    const kS0 = Math.round(chH * 0.2), kS1 = Math.round(chH * 0.46);
-    const tseq = k => 0.5 + 0.5 * k / chH;
-    for (let d = -tw; d <= tw; d++) {
-      const ad = Math.abs(d), band = ad > midW ? 0 : ad > coreW ? 1 : 2;
-      const hd = band === 0 ? kO : band === 1 ? kM : kC;
-      const bandEdge = ad === tw || ad === midW || ad === coreW;
-      for (let k = 0; k < hd; k++) {
-        const sq = tseq(k);
-        if (k === hd - 1) { CA(d, k, C_US, P_CON_E, 0.78, sq, F_EDGE); continue; }
-        if (ad <= 1 && k <= 2) {
-          if (k === 2) CA(d, k, d < 0 ? C_SL : d > 0 ? C_BS : C_CARET, P_CON_E, 0.8, sq, 0);
-          else CA(d, k, d === 0 ? C_HASH : C_BAR, d === 0 ? P_DOOR : P_CON_E, d === 0 ? 0.8 : 0.72, sq, d === 0 ? F_WIN : 0);
-          continue;
-        }
-        if (k === kClk && ad <= 1) {
-          CA(d, k, d < 0 ? C_LP : d > 0 ? C_RP : C_o, P_CLOCK, d === 0 ? 0.95 : 0.85, sq, F_CLOCK | (d === 0 ? F_HALO : 0));
-          continue;
-        }
-        // Outer edge of each band: the edge is bright only where it stands free above the band outside it.
-        const free = ad === tw || (ad === midW && k >= kO) || (ad === coreW && k >= kM);
-        if (bandEdge && free) { CA(d, k, C_BAR, P_CON_E, 0.8, sq, F_EDGE); continue; }
-        if (band === 2 && k >= kB0 && k <= kB1 && ad < coreW) {
-          CA(d, k, (d & 1) ? C_EQ : C_BAR, (d & 1) ? P_BELL : P_CON, (d & 1) ? 0.66 : 0.55, sq, (d & 1) ? F_WIN : 0);
-          continue;
-        }
-        if (d === 0 && k >= kS0 && k <= kS1) { CA(d, k, C_EXC, P_BELL, 0.55, sq, F_WIN); continue; }
-        CA(d, k, (d & 1) ? C_COLON : C_BAR, P_CON, (d & 1) ? 0.36 : 0.56, sq, 0);
+    chTop = minR;
+  }
+
+  // The front row along the shore: more houses, so the waterfront is continuous.
+  function buildFront() {
+    const r = mulberry32(911);
+    let c = -3 + ((r() * 3) | 0);
+    while (c < cols + 3) {
+      const w = 5 + ((r() * 5) | 0);
+      const c0 = c, c1 = c + w - 1;
+      const clearV = c1 < v0 - 2 || c0 > v1 + 2, clearH = c1 < hc0 - 1 || c0 > hc1 + 1;
+      if (clearV && clearH) {
+        const wallH = 2 + (r() < 0.5 ? 1 : 0), gable = r() < 0.5, rh = gable ? 2 + (w > 7 ? 1 : 0) : 1 + (r() < 0.5 ? 1 : 0);
+        house(2, c0, c1, rb, wallH, rh, gable, r);
       }
+      c += w + (r() < 0.2 ? 1 : 0);
     }
-    // Spire: from the core's width to a point, then the cross.
-    const kSp = Math.round(chH * 0.97);
-    for (let k = kC; k <= kSp; k++) {
-      const q = (k - kC) / Math.max(1, kSp - kC);
-      const e = Math.round((coreW - 0.3) * (1 - q));
-      const sq = tseq(k);
-      if (e <= 0) { CA(0, k, k === kSp ? C_CARET : C_BAR, P_CON_E, 0.85, sq, F_EDGE); continue; }
-      for (let d = -e; d <= e; d++) {
-        if (d === -e) CA(d, k, C_SL, P_CON_E, 0.8, sq, F_EDGE);
-        else if (d === e) CA(d, k, C_BS, P_CON_E, 0.8, sq, F_EDGE);
-        else CA(d, k, d === 0 ? C_BAR : C_COLON, P_CON, d === 0 ? 0.6 : 0.38, sq, 0);
-      }
-    }
-    CA(0, kSp + 1, C_PLUS, P_CROSS, 0.95, 1, F_TIP | F_HALO);
-    chTop = pr - kSp - 1;
   }
 
   // Sæbraut: the shore promenade with lamps.
   function buildShore() {
-    const step = Math.max(6, Math.round(cols / 16));
-    for (let c = -3; c < cols + 3; c++) {
-      if (c >= v0 + 1 && c <= v1 - 1) continue;          // the Sun Voyager's granite base goes here
-      const t0 = T.TOWN + (c / cols) * 1.4;
-      if ((c + (step >> 1)) % step === 0) add(2, c, hr, C_i, P_LANT, 0.9, t0, G_LANT, 0, c, F_HALO);
-      else add(2, c, hr, c % 2 ? C_US : C_DASH, P_EMB, 0.32, t0, G_STATIC);
+    const step = Math.max(6, Math.round(cols / 18));
+    for (let c = -6; c < cols + 6; c++) {
+      const t0 = T.TOWN + clamp(c / cols, 0, 1) * 1.4;
+      if (c >= v0 + 1 && c <= v1 - 1) { add(2, c, hr - 1, c === v0 + 1 ? C['['] : c === v1 - 1 ? C[']'] : C['='], GRAN, 0, G_STATIC, T.VOY - 0.2 + hash2(c, 1) * 0.1); continue; }
+      if ((c + (step >> 1)) % step === 0) add(2, c, hr - 1, C['i'], LANT, 200, G_LANT, t0, 0, c);
+      else add(2, c, hr - 1, c % 2 ? C['_'] : C['-'], sc(EMB, 0.9), 0, G_STATIC, t0);
     }
   }
 
-  // Harpa: a faceted glass block on the harbour; sloping roofline, steel honeycomb frame, LED-lit cells.
-  function harpaProf(u) { return u < 0.72 ? 0.62 + 0.38 * (u / 0.72) : 1 - 0.3 * ((u - 0.72) / 0.28); }
-  const harpaTop = c => hr - 1 - Math.round(harpaProf(clamp((c - hc0) / Math.max(1, hc1 - hc0), 0, 1)) * hpH);
+  // Harpa: an angular glass block on the harbour; sloping roofline, a facade of coloured hexagon cells.
+  function harpaProf(u) { return u < 0.72 ? 0.66 + 0.34 * (u / 0.72) : 1 - 0.32 * ((u - 0.72) / 0.28); }
+  const harpaTop = c => rb - Math.round(harpaProf(clamp((c - hc0) / Math.max(1, hc1 - hc0), 0, 1)) * hpH);
   function buildHarpa() {
-    const hb = hr - 1;
+    const hb = rb;
     hTop = hb - hpH;
+    hexR = Math.max(ch * 1.75, cw * 3.4);
+    const R = hexR, hh = R * Math.sqrt(3) / 2;
+    const ox = hc0 * cw, oy = hb * ch;
     const tHa = (c, r) => T.HARPA + ((hb - r) / hpH) * T.HARPA_DUR * 0.7 + ((c - hc0) / Math.max(1, hc1 - hc0)) * 0.3 + hash2(c, r + 3) * 0.06;
     for (let c = hc0; c <= hc1; c++) {
       const top = harpaTop(c), tl = harpaTop(c - 1), trr = harpaTop(c + 1);
       for (let r = hb; r >= top; r--) {
         const t0 = tHa(c, r);
         if (r === top) {
-          const chr = c === hc0 ? C_LB : c === hc1 ? C_RB : tl > top ? C_SL : trr > top ? C_BS : C_US;
-          add(2, c, r, chr, P_HFRAME, 0.7, t0, G_HFRAME, 0, 0, F_EDGE);
+          const chr = c === hc0 ? C['['] : c === hc1 ? C[']'] : tl > top ? C['/'] : trr > top ? C['\\'] : C['_'];
+          add(2, c, r, chr, HFRAME, 30, G_HFRAME, t0, 0, 0, 0, F_EDGE);
           continue;
         }
-        if (c === hc0 || c === hc1) { add(2, c, r, C_BAR, P_HFRAME, 0.62, t0, G_HFRAME, 0, 0, F_EDGE); continue; }
-        if (r === hb) { add(2, c, r, (c - hc0) % 4 === 0 ? C_BAR : C_EQ, P_LOBBY, (c - hc0) % 4 === 0 ? 0.5 : 0.75, t0, G_LAMP, 0.4, 0, 0); continue; }
-        // Honeycomb: rows alternate "/  \__" and "\__/  "; each hexagon has a two-cell lit interior.
-        const k = hb - 1 - r, typeB = k & 1, pair = k >> 1, rel = c - hc0, q = Math.floor(rel / 6), cc = rel - q * 6;
-        let chr, inside = false;
-        if (!typeB) { if (cc === 0) chr = C_SL; else if (cc === 3) chr = C_BS; else if (cc < 3) inside = true; else chr = C_US; }
-        else { if (cc === 0) chr = C_BS; else if (cc === 3) chr = C_SL; else if (cc > 3) inside = true; else chr = C_US; }
-        if (inside) add(2, c, r, C_HASH, HLED[0], 0.62, t0 + 0.15, G_HARPA, q * 2 + typeB, pair, 0);
-        else add(2, c, r, chr, P_HFRAME, 0.5, t0, G_HFRAME, 0, 0, 0);
+        if (c === hc0 || c === hc1) { add(2, c, r, C['|'], HFRAME, 0, G_HFRAME, t0, 0, 0, 0, F_EDGE); continue; }
+        if (r >= hb - 1) {
+          // The lobby: warm glass behind slim mullions.
+          const mull = (c - hc0) % 4 === 0;
+          add(2, c, r, mull ? C['|'] : r === hb ? C['='] : C['#'], mull ? sc(HFRAME, 0.7) : LOBBY, mull ? 0 : 110, G_LAMP, t0, 0, 0, 0.4);
+          continue;
+        }
+        // Flat-topped hexagons in pixel space.
+        const x = (c + 0.5) * cw - ox, y = (r + 0.5) * ch - oy;
+        const qf = (2 / 3 * x) / R, rf = (-x / 3 + Math.sqrt(3) / 3 * y) / R;
+        let q = Math.round(qf), rr = Math.round(rf), s = Math.round(-qf - rf);
+        const dq = Math.abs(q - qf), dr = Math.abs(rr - rf), ds = Math.abs(s + qf + rf);
+        if (dq > dr && dq > ds) q = -rr - s; else if (dr > ds) rr = -q - s;
+        const cx = R * 1.5 * q, cy = R * Math.sqrt(3) * (rr + q / 2);
+        const lx = x - cx, ly = y - cy;
+        const dTop = hh - Math.abs(ly), dSide = hh - (Math.abs(lx) * Math.sqrt(3) / 2 + Math.abs(ly) / 2);
+        if (dTop < ch * 0.5 && dTop <= dSide) { add(2, c, r, C['_'], HFRAME, 0, G_HFRAME, t0, 0, 0, 0); continue; }
+        if (dSide < cw * 0.62) { add(2, c, r, lx * ly < 0 ? C['\\'] : C['/'], HFRAME, 0, G_HFRAME, t0, 0, 0, 0); continue; }
+        // Glass cell: brighter toward its centre.
+        const inner = clamp(Math.min(dTop, dSide) / hh, 0, 1);
+        add(2, c, r, C['#'], [inner, 0, 0], 0, G_HARPA, t0 + 0.15, 0, q, rr);
       }
     }
   }
 
-  // The Sun Voyager: a stainless-steel dream-boat skeleton on a granite slab, bow (left) sweeping up into a horn.
-  let keelR = null;
-  function voyKeel(c) {
-    const u = (v1 - c) / Math.max(1, v1 - v0);   // 0 = stern (right), 1 = bow (left)
-    const k0 = hr - 2;
-    if (u > 0.64) return k0 - (vH - 1) * Math.pow((u - 0.64) / 0.36, 2.1);        // the long bow horn
-    if (u < 0.07) return k0 - vH * 0.38 * Math.pow((0.07 - u) / 0.07, 1.4);      // short upturned stern
-    return k0;
-  }
+  // The Sun Voyager: a small stainless-steel dream-boat skeleton on a granite slab, bow (left) sweeping up into a horn.
+  // Drawn as a small template: bow horn on the left, tines along the spine, a short upturned stern.
+  const VOY = [
+    '\\                ',
+    ' \\  |  |  |  |   ',
+    '  \\ |\\ |\\ |\\ |  /',
+    '   \\_|_\\|_\\|_\\|_/ '
+  ];
   function buildVoyager() {
-    const L = v1 - v0;
+    const L = VOY[3].length, nn = VOY.length;
     const tV = u => T.VOY + u * T.VOY_DUR * 0.85;
-    const VA = (c, r, chr, p, b, u, f) => add(2, c, r, chr, p, b, tV(u) + hash2(c, r) * 0.05, G_VOY, u, 0, f);
-    // Granite slab.
-    for (let c = v0 + 1; c <= v1 - 1; c++)
-      add(2, c, hr, c === v0 + 1 ? C_LB : c === v1 - 1 ? C_RB : C_EQ, P_GRAN, 0.5, T.VOY - 0.2 + hash2(c, 1) * 0.1, G_STATIC);
-    // Keel / spine: one cell per column along the curve, horn at the bow, short upturn at the stern.
-    let tipR = hr, tipC = v0;
-    for (let c = v0; c <= v1; c++) {
-      const a = voyKeel(c - 0.5), b = voyKeel(c + 0.5);
-      const lo = Math.round(Math.min(a, b)), hi = Math.max(lo, Math.round(Math.max(a, b)) - (Math.abs(a - b) > 1 ? 1 : 0));
-      const u = (v1 - c) / Math.max(1, L);
-      const sl = b - a;   // > 0: descending to the right
-      for (let r = lo; r <= hi; r++) {
-        const chr = Math.abs(sl) < 0.35 ? C_EQ : Math.abs(sl) > 2.2 ? C_BAR : sl > 0 ? C_BS : C_SL;
-        VA(c, r, chr, P_STEEL_E, 0.6, u, F_EDGE);
-        if (r < tipR) { tipR = r; tipC = c; }
+    for (let k = 0; k < nn; k++) {
+      const row = rb - (nn - 1 - k), s = VOY[k];
+      for (let j = 0; j < s.length; j++) {
+        if (s[j] === ' ') continue;
+        const u = 1 - j / (L - 1);                     // 0 = stern (right), 1 = bow (left)
+        const edge = k === nn - 1 || s[j] !== '|';
+        add(2, v0 + j, row, ci(s[j]), sc(edge ? STEEL_E : STEEL, edge ? 0.86 : 0.74), edge ? 20 : 0, G_VOY,
+          tV(u) + hash2(j, k) * 0.05, 0, 0, u, k === 0 && j === 0 ? F_TIP : edge ? F_EDGE : 0);
       }
     }
-    // Upright tines rising from the spine in a row, tallest a little forward of mid-ship, tops leaning to the bow.
-    const nR = L >= 30 ? 7 : 5;
-    let ribTop = hr;
-    for (let j = 0; j < nR; j++) {
-      const u = 0.13 + j * (0.47 / (nR - 1));
-      const c = Math.round(v1 - u * L);
-      const hgt = Math.max(2, Math.round((vH - 2) * (0.34 + 0.34 * Math.sin(Math.PI * (j + 0.9) / (nR + 0.8)))));
-      const top = hr - 3 - hgt + 1;
-      for (let r = hr - 3; r >= top; r--) VA(c, r, r === top ? C_BS : C_BAR, P_STEEL, r === top ? 0.62 : 0.56, u, r === top ? F_EDGE : 0);
-      ribTop = Math.min(ribTop, top);
-    }
-    // Two legs down to the slab.
-    for (const u of [0.25, 0.55]) VA(Math.round(v1 - u * L), hr - 1, C_BAR, P_STEEL, 0.55, u, 0);
-    VA(tipC - 1, tipR, C_DOT, P_STEEL_E, 0.9, 1, F_TIP);
-    vTop = Math.min(tipR, ribTop);
+    vTop = rb - nn + 1;
   }
 
-  // ---------- Cell buffer ----------
-  function put(c, chr, p, b, kind) {
-    if (stampA[c] !== stamp) { stampA[c] = stamp; touched[nT++] = c; }
-    let l = (b * 15.99) | 0;
-    if (l < 0) l = 0; else if (l > 15) l = 15;
-    cchar[c] = chr; ccol[c] = p * LEVELS + l; ckind[c] = kind; clb[c] = b > 1 ? 1 : b;
+  // ---------- Cell writing ----------
+  let fadeA = 1;
+  function put(i, r, g, b, k, e) { CR[i] = r; CG[i] = g; CB[i] = b; CK[i] = k; if (e) EMI[i] = Math.min(255, e); }
+  // Structure cell, blended over what is behind it while the loop fades out (no black silhouettes).
+  function putF(i, r, g, b, k, e) {
+    if (fadeA >= 0.999) { put(i, r, g, b, k, e); return; }
+    CR[i] += (r - CR[i]) * fadeA; CG[i] += (g - CG[i]) * fadeA; CB[i] += (b - CB[i]) * fadeA;
+    if (fadeA > 0.25) CK[i] = k;
+    EMI[i] = Math.min(255, Math.max(EMI[i] * (1 - fadeA), (e || 0) * fadeA));
   }
-  function putXY(x, y, chr, p, b, kind) {
+  function putRC(c, r, R, G, B, k, e, lay) {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) return;
+    const i = r * cols + c;
+    put(i, R, G, B, k, e); LAY[i] = lay || 3;
+  }
+  const putC = (c, r, col, b, k, e, lay) => putRC(c, r, col[0] * b, col[1] * b, col[2] * b, k, e, lay);
+  function putXY(x, y, col, b, k, e, lay) {
     if (x < 0 || y < 0) return;
-    const col = (x / cw) | 0, row = (y / ch) | 0;
-    if (col >= cols || row >= rows) return;
-    put(row * cols + col, chr, p, b, kind);
+    const c = (x / cw) | 0, r = (y / ch) | 0;
+    if (c >= cols || r >= rows) return;
+    putC(c, r, col, b, k, e, lay || 3);
   }
 
   // ---------- Scene state ----------
@@ -668,253 +721,353 @@
   // Floodlight level for something whose lights come on `off` seconds after T.LIGHTS.
   const litK = off => reduced ? 1 : smooth((t - T.LIGHTS - off) / 0.8);
 
-  function drawSprites() {
+  // ---------- Sky: blue-black with a near-invisible haze, sparse stars, a small moon ----------
+  const SKY_TOP = [2, 5, 14], SKY_BOT = [8, 18, 36];
+  function drawSky() {
+    const ox = SH[0];
+    const starA = reduced ? 1 : smooth(skyT / 1.2);
+    for (let r = 0; r < hr; r++) {
+      const f = Math.pow(r / hr, 1.3), y = (r + 0.5) * ch;
+      const glowH = Math.exp(-Math.pow((hr - r) / (hr * 0.14), 2));
+      const bR = SKY_TOP[0] + (SKY_BOT[0] - SKY_TOP[0]) * f + 10 * glowH, bG = SKY_TOP[1] + (SKY_BOT[1] - SKY_TOP[1]) * f + 10 * glowH,
+            bB = SKY_TOP[2] + (SKY_BOT[2] - SKY_TOP[2]) * f + 12 * glowH;
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c, h = HSH[i], x = (c - ox * 0.5 + 0.5) * cw;
+        const cl = noise(x / (Sw * 2.2) + skyT * 0.004, y / (H * 1.3) + 0.2);
+        const v = clamp((cl - 0.4) * 1.6, 0, 1) * (0.3 + 0.7 * f);
+        let R = bR + 6 * v, G = bG + 9 * v, B = bB + 16 * v, e = 0, k = 0;
+        if (hash2(c - ox, r) < 0.008) {
+          const tw = reduced ? 0.8 : 0.5 + 0.5 * Math.sin(skyT * (0.6 + (h & 7) * 0.25) + h * 0.7);
+          const s = (0.35 + 0.65 * tw) * (1 - 0.7 * r / hr) * starA;
+          R += STAR[0] * s; G += STAR[1] * s; B += STAR[2] * s; k = h < 40 ? C['+'] : h < 110 ? C['*'] : C['.']; e = s > 0.5 ? 60 * s : 0;
+        }
+        CR[i] = R; CG[i] = G; CB[i] = B; CK[i] = k; EMI[i] = e; LAY[i] = 0;
+      }
+    }
+    // Moon: a small waning gibbous, dithered, peak brightness held near 0.6.
+    const mx = moonX + ox * cw, my = moonY;
+    const appear = reduced ? 1 : clamp((t - 0.3) / 1.1, 0, 1.2);
+    const mA = fadeA;
+    if (mA <= 0.001 || appear <= 0) return;
+    const R2 = moonR * 2.6;
+    const c0 = Math.max(0, Math.floor((mx - R2) / cw)), c1 = Math.min(cols - 1, Math.ceil((mx + R2) / cw));
+    const r0 = Math.max(0, Math.floor((my - R2) / ch)), r1 = Math.min(hr - 1, Math.ceil((my + R2) / ch));
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const i = r * cols + c, dx = ((c + 0.5) * cw - mx) / moonR, dy = ((r + 0.5) * ch - my) / moonR, d = Math.sqrt(dx * dx + dy * dy);
+      if (d > 2.6) continue;
+      let cov = 0;
+      if (d < 1 + 1.2 * Math.max(cw, ch) / moonR) {
+        for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+          const sx = ((c + (a + 0.5) / 4) * cw - mx) / moonR, sy = ((r + (b + 0.5) / 4) * ch - my) / moonR;
+          // The shadowed limb: a second disc offset to the right.
+          if (sx * sx + sy * sy <= 1) cov++;
+        }
+        cov /= 16;
+      }
+      if (cov < 0.3) {
+        const g = Math.exp(-Math.max(0, d - 1) * 2.0) * 0.26 * mA * Math.min(1, appear);
+        CR[i] += 34 * g; CG[i] += 38 * g; CB[i] += 40 * g; LAY[i] = 6;
+        continue;
+      }
+      const hv = hash2(i, 31);
+      if (hv > appear) continue;
+      const mar = noise(dx * 0.18 + 0.31, dy * 0.18 + 0.52);
+      const b = 0.85 + 0.15 * Math.sqrt(Math.max(0, 1 - d * d)) - clamp((mar - 0.52) * 1.4, 0, 0.25);
+      let k;
+      if (cov < 0.97) k = Math.abs(dy) * moonR / ch > Math.abs(dx) * moonR / cw * 0.9 ? (dy < 0 ? C['.'] : C["'"]) : dx < 0 ? C['('] : C[')'];
+      else k = mar > 0.66 ? C['O'] : C['@'];
+      const m = cov < 0.97 ? 0.85 : 1;
+      CR[i] += (124 * b * m - CR[i]) * mA; CG[i] += (126 * b * m - CG[i]) * mA; CB[i] += (118 * b * m - CB[i]) * mA;
+      if (mA > 0.3) CK[i] = k;
+      EMI[i] = 40 * b * mA; LAY[i] = 6;
+    }
+  }
+
+  // ---------- Aurora: translucent curtains of vertical rays along a slowly waving band ----------
+  // Per curtain: lower-edge row (fraction of the horizon row), wave amplitude, ray height, weight, phase, drift.
+  const CURT_P = [[0.46, 0.08, 0.36, 1, 0, 1], [0.22, 0.06, 0.22, 0.75, 2.3, -1]],
+        CURT_L = [[0.56, 0.12, 0.42, 1, 0, 1], [0.3, 0.08, 0.26, 0.75, 2.3, -1]];
+  let aurI = 0;
+  function drawAurora() {
     const gT = reduced ? skyT * 0.25 : skyT;
-    const scrF = (skyT * 22) | 0;
+    const main = reduced ? 1 : (0.42 + 0.58 * smooth((t - T.AURORA) / 2) * (1 - smooth((t - T.FADE) / T.FADE_DUR)));
+    aurI = smooth(skyT / 2) * main * (0.92 + 0.08 * Math.sin(gT * 0.4));
+    aurCol.fill(0);
+    if (aurI < 0.01) return;
+    AI.fill(0); AR.fill(0); AG.fill(0); AB.fill(0);
+    const sa = skyT - surgeT, surging = sa >= 0 && sa < 7;
+    const spd = cols * (reduced ? 0.12 : 0.32), wid = cols * 0.07;
+    const gl = surging ? Math.exp(-sa / (reduced ? 3.5 : 2.2)) * smooth(sa / 0.25) : 0;
+    const shift = -par * 1.2;   // a touch of parallax for the sky
+    const front = surging ? sa * spd : 1e9;
+    const CURT = port ? CURT_P : CURT_L;
+    for (let k = 0; k < CURT.length; k++) {
+      const [ef, amp, hf, wt, ph, dir] = CURT[k];
+      const baseAt = u => hr * (ef + amp * (Math.sin(u * 8.2 + gT * 0.11 + ph) * 0.6 + Math.sin(u * 17.5 - gT * 0.16 + ph * 1.7) * 0.4));
+      for (let c = 0; c < cols; c++) {
+        const x = c - shift, u = x / cols;
+        let base = baseAt(u);
+        // Folds: where the band turns steeply we look along the curtain and it reads brighter.
+        const slope = Math.abs(baseAt(u + 1 / cols) - baseAt(u - 1 / cols)) / 2;
+        const fold = 1 + 0.7 * clamp(slope / 0.6, 0, 1);
+        const env = 0.25 + 0.75 * smooth((noise(u * 0.8 + gT * 0.005 + k * 0.37, 0.15 + k * 0.3) - 0.28) / 0.45);
+        // Ragged tops: each ray reaches its own height.
+        const rayH = vnoise(x * 0.42 + gT * 0.22 * dir, k * 7.3 + 0.5);
+        let hgt = hf * hr * (0.55 + 0.6 * noise(u * 1.7 - gT * 0.008, 0.6 + k * 0.2)) * (0.6 + 0.6 * rayH);
+        let boost = 1;
+        if (surging) {
+          const w = Math.exp(-(((Math.abs(c - surgeC) - sa * spd) / wid) ** 2)) * Math.exp(-sa / 3);
+          base += w * hr * amp * 1.2 * Math.sin(sa * 6 + c * 0.25);
+          boost = 1 + 1.1 * w + 0.55 * gl;
+          hgt *= 1 + 0.35 * w + 0.2 * gl;
+        }
+        const mode = Math.abs(c - surgeC) <= front ? aurMode : aurPrev;
+        const [cE, cB, cF] = AURC[mode];
+        const r0 = Math.max(0, Math.floor(base - hgt)), r1 = Math.min(hr - 1, Math.ceil(base + 1.6));
+        for (let r = r0; r <= r1; r++) {
+          const dy = base - r, q = dy / hgt;
+          // Rays sway gently, more toward their tops.
+          const xs = x + Math.sin(r * 0.23 + gT * 0.5 + u * 7 + ph) * (0.5 + 1.6 * clamp(q, 0, 1));
+          // Fine rays (2-3 cells apart) drifting along the curtain, grouped by a broader swell.
+          const fine = vnoise(xs * 0.42 + gT * 0.22 * dir, k * 7.3), mid = vnoise(xs * 0.11 - gT * 0.05 * dir, k * 3.1 + 5);
+          const ray = smooth((0.6 * fine + 0.4 * mid - 0.3) / 0.45);
+          let I;
+          if (dy < 0) I = Math.exp(-(dy * dy) / 0.6);
+          else I = Math.exp(-q * 2.3) * (1 - smooth((q - 0.7) / 0.3)) * (1 + 0.7 * Math.exp(-dy * dy / 0.8));
+          I *= env * fold * wt * boost * (0.1 + 0.95 * ray) * 1.4;
+          if (I < 0.01) continue;
+          let col;
+          if (q < 0.1) col = mixc(cE, cB, clamp(q / 0.1, 0, 1));
+          else if (q < 0.4) col = cB;
+          else col = sc(mixc(cB, cF, smooth((q - 0.36) / 0.3)), 1 + 1.2 * smooth((q - 0.36) / 0.3));
+          const j = r * cols + c;
+          AI[j] += I; AR[j] += col[0] * I; AG[j] += col[1] * I; AB[j] += col[2] * I;
+        }
+      }
+    }
+    for (let r = 0; r < hr; r++) for (let c = 0; c < cols; c++) {
+      const j = r * cols + c, s = AI[j];
+      if (s < 0.01) continue;
+      const I = Math.min(1, s) * aurI, R = AR[j] / s, G = AG[j] / s, B = AB[j] / s;
+      if (LAY[j] === 6) continue;                      // the moon shows in front of the far curtains
+      const a = I * 0.66;                              // translucent: the sky and stars show through
+      CR[j] += R * a; CG[j] += G * a; CB[j] += B * a;
+      if (I > 0.46) CK[j] = C['|']; else if (I > 0.3) CK[j] = C[':']; else if (I > 0.2) CK[j] = C['.'];
+      if (I > 0.62) EMI[j] = Math.max(EMI[j], 50 * I);
+      if (I > 0.1) LAY[j] = 5;
+      if (I > aurCol[c]) { aurCol[c] = I; aurCR[c] = R; aurCG[c] = G; aurCB[c] = B; }
+    }
+  }
+
+  // ---------- Structures: resolve effect, floodlights, windows, tap shows ----------
+  function drawStructures() {
+    const gT = reduced ? skyT * 0.25 : skyT;
+    const scrF = (skyT * 20) | 0;
     const chA = skyT - churchT, chOn = chA >= 0 && chA < CH_STEP + CH_HOLD + 0.5;
     const hA = skyT - harpaT, hOn = hA >= 0 && hA < 5.5;
     const hSp = (hc1 - hc0) * (reduced ? 0.35 : 0.7);
     const vA = skyT - voyT, vOn = vA >= 0 && vA < 3;
-    for (let i = 0; i < nS; i++) {
-      const age = t - sT0[i];
+    const lkTown = litK(-0.2), lkH = litK(0.5), lkHF = litK(0.4), lkV = litK(0.9);
+    let settled = 0;
+    resolving = 0;
+    for (let s = 0; s < nS; s++) {
+      const age = t - sT0[s];
       if (age < -RES) continue;
-      const col = sC[i] + SH[sL[i]];
-      if (col < 0 || col >= cols) continue;
-      const idx = sR[i] * cols + col;
-      const chr0 = sCh[i];
+      if (age >= 0) settled++;
+      const lay = sL[s], c = sC[s] + SH[lay];
+      if (c < 0 || c >= cols) continue;
+      const i = sR[s] * cols + c;
       if (age < 0) {
-        if (chr0 === C_SP && hash2(i, 3) < 0.6) continue;
         resolving++;
-        put(idx, SCR[(hash2(i, scrF) * SCR.length) | 0], P_SCR, 0.22 + 0.5 * (1 + age / RES), 0);
+        const q = 1 + age / RES, a = 0.3 + 0.7 * q;
+        putF(i, 110 * a, 240 * a, 180 * a, G_RES[(hash2(s, scrF) * G_RES.length) | 0], 40 * q);
+        LAY[i] = 1 + lay;
         continue;
       }
-      if (chr0 === C_SP) { put(idx, C_SP, 0, 0, 0); continue; }
-      built++;
-      const flash = age < 0.35 ? 0.6 * (1 - age / 0.35) : 0;
-      let p = sP[i], b = sB[i] + flash, chr = chr0, kind = 0;
-      const f = sF[i];
-      switch (sG[i]) {
-        case G_STATIC: if (f & F_HALO) kind = 1; break;
+      let R = sRr[s], G = sGg[s], B = sBb[s], e = sE[s], k = sCh[s], lk = 1;
+      const f = sF[s];
+      switch (sGrp[s]) {
+        case G_ESJA: {
+          // Snow catches a little of the aurora's colour.
+          if (f & F_SNOW) { const a = aurCol[clamp(c, 0, cols - 1)] * 0.1; R += aurCR[c] * a; G += aurCG[c] * a; B += aurCB[c] * a; }
+          break;
+        }
+        case G_HILL: { const m = 0.75 + 0.25 * lkTown; R *= m; G *= m; B *= m; break; }
         case G_WIN: {
-          const hi = sX[i] >> 1;
-          let on = (sX[i] & 1) && t > T.LIGHTS + sY[i];
-          if (reduced) on = !!(sX[i] & 1);
-          else if (on && hash2(i, (skyT * 0.25 + sY[i] * 7) | 0) < 0.03) on = false;
+          const hi = sX[s] | 0;
+          let on = t >= sOn[s];
+          if (reduced) on = sOn[s] < 1e8;
+          else if (on && hash2(s, (skyT * 0.25 + sY[s] * 7) | 0) < 0.03) on = false;
           const hd = houseDelay[hi];
           if (hd >= 0) {
             const la = skyT - houseT - hd;
-            if (la >= 0 && la < 9) { on = true; p = la < 0.3 ? P_WHITE : P_WIN2; b = (la < 0.3 ? 1.15 : 0.95) - 0.25 * smooth((la - 7) / 2); kind = 1; break; }
+            if (la >= 0 && la < 9) { const w = la < 0.3 ? WHITE : WIN2, bb = (la < 0.3 ? 1.1 : 0.95) - 0.25 * smooth((la - 7) / 2); R = w[0] * bb; G = w[1] * bb; B = w[2] * bb; e = 200; break; }
           }
-          if (!on) { p = P_WOFF; b = 0.32 + flash; }
+          if (!on) { R = WOFF[0]; G = WOFF[1]; B = WOFF[2]; e = 0; }
+          else { const q = reduced ? 1 : clamp((t - sOn[s]) / 0.3, 0, 1); R *= 0.4 + 0.6 * q; G *= 0.4 + 0.6 * q; B *= 0.4 + 0.6 * q; e *= q; }
           break;
         }
-        case G_HOUSE: case G_LAMP: {
-          const lk = litK(sY[i]);
-          if (lk < 0.5) { p = DIM[p]; b = b * 0.6 + flash; }
-          else { b = b * (0.62 + 0.38 * lk) + flash; if (f & F_HALO) kind = 1; }
-          if (sG[i] === G_HOUSE && houseDelay[sX[i]] >= 0) {
+        case G_HOUSE: {
+          lk = litK(sY[s]);
+          const hd = houseDelay[sX[s] | 0];
+          if (hd >= 0) {
             // A tapped house glows warmer for a while: walls lift, the snow on the roof catches the light.
-            const la = skyT - houseT - houseDelay[sX[i]];
-            if (la >= 0 && la < 9) { const k = (la < 0.4 ? la / 0.4 : 1) * (1 - smooth((la - 7) / 2)); b += 0.3 * k; if (p === P_SNOW && k > 0.5) p = P_WIN2; }
+            const la = skyT - houseT - hd;
+            if (la >= 0 && la < 9) {
+              const kk = (la < 0.4 ? la / 0.4 : 1) * (1 - smooth((la - 7) / 2));
+              R *= 1 + 0.35 * kk; G *= 1 + 0.35 * kk; B *= 1 + 0.3 * kk;
+              if ((f & F_SNOW) && kk > 0.5) { R = WIN2[0] * 0.85; G = WIN2[1] * 0.85; B = WIN2[2] * 0.8; }
+            }
           }
           break;
         }
-        case G_LANT: b += 0.12 * Math.sin(gT * 2.2 + sX[i]); kind = 1; break;
+        case G_LAMP: {
+          lk = litK(sY[s]);
+          if (lk < 0.5) { R *= 0.3; G *= 0.3; B *= 0.35; e = 0; }
+          else { const fl = 0.85 + 0.15 * Math.sin(gT * 2 + s); R *= fl; G *= fl; B *= fl; }
+          lk = 1;
+          break;
+        }
+        case G_LANT: { const fl = 0.88 + 0.12 * Math.sin(gT * 2.2 + sX[s]); R *= fl; G *= fl; B *= fl; lk = litK(0); break; }
         case G_CH: {
-          const lk = litK(0.2 + sY[i] * 0.4);
-          if (lk < 0.5) p = DIM[p];
-          b = b * (0.55 + 0.45 * lk) + flash;
-          if (lk >= 0.5 && (f & (F_TIP | F_CLOCK))) kind = f & F_HALO ? 1 : 0;
-          if (lk >= 0.5 && (f & F_WIN)) b += reduced ? 0 : 0.06 * Math.sin(gT * 1.3 + sR[i]);
+          lk = litK(0.2 + sY[s] * 0.4);
+          if (lk > 0.5 && (f & F_WIN) && !reduced) { const w = 1 + 0.06 * Math.sin(gT * 1.3 + sR[s]); R *= w; G *= w; B *= w; }
           if (chOn) {
-            const la = chA - sY[i] * CH_STEP;
+            const la = chA - sY[s] * CH_STEP;
             if (la >= 0 && la < CH_HOLD) {
-              const k = 1 - smooth((la - CH_HOLD + 0.8) / 0.8);
-              if (la < 0.25 && !reduced) { p = P_WHITE; b = 1.15; kind = f & F_EDGE ? 1 : 0; }
-              else { p = (f & (F_EDGE | F_TIP | F_CLOCK)) ? P_CON_E : P_STEPLIT; b = b * (1 - k) + (f & F_EDGE ? 1.0 : 0.82) * k; if (f & (F_TIP | F_CLOCK)) kind = 1; }
+              const kk = 1 - smooth((la - CH_HOLD + 0.8) / 0.8);
+              if (la < 0.25 && !reduced) { R = 255; G = 255; B = 255; e = 200; lk = 1; }
+              else {
+                const tc = (f & (F_EDGE | F_TIP | F_CLOCK)) ? CONC_E : STEPLIT, bb = f & F_EDGE ? 1.0 : 0.9;
+                R += (tc[0] * bb - R) * kk; G += (tc[1] * bb - G) * kk; B += (tc[2] * bb - B) * kk;
+                e = Math.max(e, 110 * kk); lk = Math.max(lk, kk);
+              }
             }
           }
           break;
         }
         case G_HARPA: {
-          const lk = litK(0.5);
-          const hx = sY[i], hy = sX[i];
-          if (lk < 0.5) { p = DIM[P_HGLASS]; b = 0.3 + flash; break; }
+          const hx = sX[s], hy = sY[s], inner = R;
+          if (lkH < 0.5) { const m = 0.6 + 0.4 * inner; R = HGLASS[0] * m; G = HGLASS[1] * m; B = HGLASS[2] * m; e = 0; k = C[':']; lk = 1; break; }
           const fv = vnoise(hx * 0.33 + gT * 0.06, hy * 0.5 - gT * 0.045) * 1.4 + 0.25 * Math.sin(gT * 0.25 + hx * 0.12);
-          const k = ((Math.floor(fv * 5 + gT * 0.04) % 5) + 5) % 5;
-          p = HLED[hash2(hx * 13 + hy, 77) < 0.04 ? 5 : k];
-          b = (0.5 + 0.22 * vnoise(hx * 0.7 - gT * 0.3, hy * 0.9)) * (0.4 + 0.6 * lk) + flash;
+          const ki = ((Math.floor(fv * 5 + gT * 0.04) % 5) + 5) % 5;
+          let pc = HLED[hash2(hx * 13 + hy * 7 + 999, 77) < 0.05 ? 5 : ki];
+          let b = (0.5 + 0.25 * vnoise(hx * 0.7 - gT * 0.3, hy * 0.9)) * (0.55 + 0.45 * inner) * (0.4 + 0.6 * lkH);
           if (hOn) {
-            const dx = sC[i] - harpaC, dy = (sR[i] - harpaR) * ch / cw, d = Math.sqrt(dx * dx + dy * dy);
-            const front = hA * hSp;
-            if (Math.abs(d - front) < 2.2) { p = P_WHITE; b = 1.1; kind = (hx + hy) % 3 === 0 ? 1 : 0; }
-            else if (d < front && hA < 4.4) {
+            const dx = sC[s] - harpaC, dy = (sR[s] - harpaR) * ch / cw, d = Math.sqrt(dx * dx + dy * dy);
+            const fr = hA * hSp;
+            if (Math.abs(d - fr) < 2.2) { pc = WHITE; b = 1.05; }
+            else if (d < fr && hA < 4.4) {
               const band = Math.floor(d / 4 - hA * 4);
-              p = HLED[((band % 6) + 6) % 6];
-              b = 0.9 * (1 - smooth((hA - 3.2) / 1.2)) + b * smooth((hA - 3.2) / 1.2);
+              const m = smooth((hA - 3.2) / 1.2);
+              pc = HLED[((band % 6) + 6) % 6]; b = 0.95 * (1 - m) + b * m;
             }
           }
+          R = pc[0] * b; G = pc[1] * b; B = pc[2] * b; e = 70 * b;
           break;
         }
         case G_HFRAME: {
-          const lk = litK(0.4);
-          if (lk < 0.5) p = DIM[p];
-          b = b * (0.6 + 0.4 * lk) + flash;
+          lk = lkHF;
           if (hOn) {
-            const dx = sC[i] - harpaC, dy = (sR[i] - harpaR) * ch / cw, d = Math.sqrt(dx * dx + dy * dy);
-            if (Math.abs(d - hA * hSp) < 2.5) b += 0.4;
+            const dx = sC[s] - harpaC, dy = (sR[s] - harpaR) * ch / cw, d = Math.sqrt(dx * dx + dy * dy);
+            if (Math.abs(d - hA * hSp) < 2.5) { R += 90; G += 90; B += 90; e = 120; }
           }
           break;
         }
         case G_VOY: {
-          const lk = litK(0.9), u = sY[i];
-          if (lk < 0.5) p = DIM[p];
-          b = b * (0.6 + 0.4 * lk) + flash + (reduced ? 0 : 0.08 * Math.sin(gT * 1.4 - u * 9));
+          lk = lkV;
+          const u = sY[s];
+          if (!reduced) { const w = 1 + 0.1 * Math.sin(gT * 1.4 - u * 9); R *= w; G *= w; B *= w; }
           if (vOn) {
             const head = vA / (reduced ? 2.4 : 1.3) * 1.2 - 0.1, dh = u - head;
-            if (Math.abs(dh) < 0.07) { p = P_WHITE; b = 1.2; kind = 1; }
-            else if (dh < 0) { p = P_STEEL_E; b += 0.35 * Math.exp(dh * 4) * (1 - vA / 3); }
-            if ((f & F_TIP) && vA > 1.2 && vA < 2.6) { chr = C_STAR; p = P_WHITE; b = 1.2; kind = 1; }
+            if (Math.abs(dh) < 0.07) { R = 255; G = 255; B = 255; e = 230; lk = 1; }
+            else if (dh < 0) { const a = 0.45 * Math.exp(dh * 4) * (1 - vA / 3); R += 120 * a; G += 120 * a; B += 130 * a; e = Math.max(e, 120 * a); }
+            if ((f & F_TIP) && vA > 1.2 && vA < 2.6) { k = C['*']; R = 255; G = 255; B = 255; e = 255; lk = 1; }
           }
           break;
         }
+        case G_STATIC: lk = 0.6 + 0.4 * lkTown; break;
       }
-      put(idx, chr, p, b, kind);
-    }
-  }
-
-  function drawStars() {
-    const a = smooth(skyT / 1.2);
-    const sh = SH[0];
-    for (const s of stars) {
-      const col = s.c + sh;
-      if (col < 0 || col >= cols) continue;
-      const tw2 = reduced ? 0.8 : 0.5 + 0.5 * Math.sin(skyT * s.sp + s.ph);
-      put(s.r * cols + col, s.g, P_STAR, a * s.b * (0.35 + 0.65 * tw2), 2);
-    }
-  }
-
-  // ---------- Aurora: three folded curtains with drifting vertical rays ----------
-  // Per curtain: lower-edge row and ray height (fractions of the horizon row), drift direction, weight.
-  const CURT = [[0.22, 0.2, 1, 0.85], [0.42, 0.3, -1, 1]];
-  const AUR_FLOOR = 0.55;   // curtains stay in the upper part of the sky; below it is clear and dark
-  let aurI = 0;
-  function drawAurora() {
-    const gT = reduced ? skyT * 0.25 : skyT;
-    const main = reduced ? 1 : (0.42 + 0.58 * smooth((t - T.AURORA) / 2) * (1 - smooth((t - T.FADE) / T.FADE_DUR)));
-    aurI = smooth(skyT / 2) * main * (0.9 + 0.1 * Math.sin(gT * 0.4));
-    aurB.fill(0); aurColMax.fill(0);
-    const sa = skyT - surgeT, surging = sa >= 0 && sa < 7;
-    const spd = cols * (reduced ? 0.12 : 0.32), wid = cols * 0.07;
-    const gl = surging ? Math.exp(-sa / (reduced ? 3.5 : 2.2)) * smooth(sa / 0.25) : 0;
-    const shift = -par * 1.2;   // a touch of parallax for the sky
-    const pxk = cw * 0.03;
-    for (let k = 0; k < NCURT; k++) {
-      const [ef, hf, dir, wt] = CURT[k], A0 = hr * (port ? 0.05 : 0.065), hk = hf * hr;
-      for (let c = 0; c < cols; c++) {
-        const x = c - shift, u = x / cols;
-        // Folded lower edge: a long swell, shorter folds and a little noise.
-        let y = ef * hr + A0 * (Math.sin(u * 7 + gT * 0.1 + k * 2.1) * 0.7 + Math.sin(u * 17 - gT * 0.16 + k) * 0.3 +
-          (vnoise(u * 4 + gT * 0.04, k * 3.1) - 0.5) * 1.0);
-        // Each curtain is strongest over a stretch of the sky and thins out elsewhere.
-        const env = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(u * (2.2 + k * 0.8) + k * 2.4 + gT * 0.02), 1.3);
-        // Vertical rays: strong contrast between neighbouring columns, drifting sideways.
-        let ray = 0.06 + 1.45 * Math.pow(vnoise(x * pxk * 5 + gT * 0.2 * dir, k * 11.1 + gT * 0.05), 2.4) +
-          0.15 * (vnoise(x * pxk * 18 - gT * 1.1 * dir, k * 5) - 0.5);
-        let hgt = hk * (0.5 + 0.7 * vnoise(x * pxk * 1.6 - gT * 0.03, k * 7.7));
-        if (surging) {
-          const w = Math.exp(-(((Math.abs(c - surgeC) - sa * spd) / wid) ** 2)) * Math.exp(-sa / 3);
-          y += w * A0 * 1.4 * Math.sin(sa * 6 + c * 0.25);
-          ray *= 1 + 1.0 * w + 0.55 * gl;
-          hgt *= 1 + 0.35 * w + 0.2 * gl;
-        }
-        const s = ray * env * wt, se = env * wt * (0.55 + 0.45 * Math.min(1.2, ray));   // the lower edge stays a continuous ribbon
-        if (se < 0.08) continue;
-        const r0 = Math.max(0, Math.floor(y - hgt)), r1 = Math.min(hr - 1, Math.ceil(y + 1.8));
-        for (let r = r0; r <= r1; r++) {
-          const dy = y - r;
-          let I, role;
-          if (dy < 0) { I = se * 0.8 * Math.exp(-(dy * dy) / 0.7); role = 3; }
-          else {
-            I = dy < 1 ? se : s * Math.exp(-(dy - 1) / (hgt * 0.7)) * smooth((hgt - dy) / (0.25 * hgt));
-            const q = dy / hgt;
-            role = dy < 1 ? 4 : q < 0.4 ? 0 : q < 0.64 ? 1 : 2;
-          }
-          const j = r * cols + c;
-          if (I > aurB[j]) { aurB[j] = I; aurR[j] = role; }
-        }
+      if (lk < 0.999) {
+        // Before the lights: cool, dim stone under the aurora.
+        const l = 0.3 * R + 0.59 * G + 0.11 * B, uR = l * 0.26 + 14, uG = l * 0.32 + 22, uB = l * 0.42 + 40;
+        R = uR + (R - uR) * lk; G = uG + (G - uG) * lk; B = uB + (B - uB) * lk; e *= lk;
       }
+      // Settle flash.
+      if (age < 0.35 && !reduced) { const fl = 1 - age / 0.35; R += (230 - R) * 0.5 * fl; G += (255 - G) * 0.5 * fl; B += (240 - B) * 0.5 * fl; e = Math.max(e, 120 * fl); }
+      putF(i, R, G, B, k, e);
+      LAY[i] = 1 + lay;
     }
-    // Colour mode: a new mode spreads outward from the tapped column with the surge.
-    const front = surging ? sa * spd : 1e9;
-    const RB = [1, 1.12, 1.3, 1, 1.05];   // purple and violet read darker, so lift them a little
-    for (let r = 0; r < hr; r++) for (let c = 0; c < cols; c++) {
-      const j = r * cols + c, role = aurR[j];
-      const fl = smooth((hr * AUR_FLOOR - r) / (hr * 0.07));   // fade out above the floor
-      const b = Math.min(0.95, aurB[j] * aurI * RB[role] * 1.55) * fl;
-      if (b < 0.26 && role !== 4) continue;
-      if (b < 0.16) continue;
-      if (b > aurColMax[c]) aurColMax[c] = b;
-      const mode = Math.abs(c - surgeC) <= front ? aurMode : aurPrev;
-      const chr = role === 4 || b > 0.52 ? C_BAR : b > 0.32 ? C_COLON : role === 3 ? C_DOT : C_Q;
-      const halo = role === 4 && b > 0.66 && (c % 3 === 0) ? 1 : 0;
-      put(j, chr, AUR[mode][role], b, 2 | halo);
-    }
+    built = settled;
   }
 
-  // ---------- Water: aurora tint, reflected lights, pointer and tap rings ----------
+  // ---------- Water: London-style mirror of the whole scene, the aurora's glow, ripples, moon glitter ----------
   let rips = [];   // { c, r, t0, amp }
   const RIP_LIFE = 2.4, RIP_SPEED = reduced ? 7 : 14;
   function drawWater() {
-    const reflA = reduced ? 1 : 0.4 + 0.6 * smooth((t - T.REFL) / 2);
-    const depth = rows - hr - 1;
-    const gT = skyT;
-    const nr = rips.length;
+    const wDepth = Math.max(1, rows - hr);
+    const settle = reduced ? 1 : smooth((t - T.REFL) / 1.8);
+    const amp = reduced ? 1.2 : 3.4 - 2.2 * settle;
+    const refl = 0.55 + 0.3 * settle;
+    const mx = moonX + SH[0] * cw, M = Math.min(W, H * 0.95);
+    const moonA = (reduced ? 1 : clamp((t - 0.6) / 1.2, 0, 1)) * fadeA;
+    const aurRefl = 0.6 + 0.4 * settle;
+    const gT = skyT, nr = rips.length;
     const ha = hc0 + SH[2], hb = hc1 + SH[2];
     const hA = skyT - harpaT, hShim = hA >= 0 && hA < 5 ? 1 - hA / 5 : 0;
-    for (let r = hr + 1; r < rows; r++) {
-      const p = (r - hr) / Math.max(1, depth);
-      const m = hr - 1 - Math.floor((r - hr - 1) * 0.62);
-      const fade = 1 - 0.55 * p;
-      const dir = r & 1 ? 1 : -1;
-      const drift = gT * (reduced ? 0.15 : 0.5) * dir;
+    for (let r = hr; r < rows; r++) {
+      const p = (r - hr) / wDepth, rm = hr - 1 - (r - hr);
+      const fade = refl * Math.pow(Math.max(0, 1 - p / 0.66), 0.8);   // full at the shore, gone by ~60 % depth
+      const fu = M * (0.08 + 0.5 * p), vv = r * 0.13 + gT * 0.02;
+      const gw = moonR * (0.9 + 2.6 * p);
       for (let c = 0; c < cols; c++) {
-        const i = r * cols + c;
-        if (stampA[i] === stamp) continue;
-        const rn = vnoise(c * 0.11 + drift, r * 0.8 + gT * 0.05);
+        const i = r * cols + c, x = (c + 0.5) * cw;
+        const rn = noise(x / fu + gT * 0.03 * (r & 1 ? 1 : -1), vv);
+        const mod = 0.7 + 0.6 * rn;
+        let R = (8 + 12 * rn) * (1 - 0.4 * p) * mod, G = (14 + 20 * rn) * (1 - 0.4 * p) * mod, B = (28 + 30 * rn) * (1 - 0.4 * p) * mod;
+        let k = G_WATER[(rn * 7.99) | 0], e = 0;
         let off = 0, hl = 0;
-        for (let k = 0; k < nr; k++) {
-          const R = rips[k], age = gT - R.t0, rad = age * RIP_SPEED, dc = c - R.c;
+        for (let q = 0; q < nr; q++) {
+          const Rp = rips[q], ag = gT - Rp.t0, rad = ag * RIP_SPEED, dc = c - Rp.c;
           if (dc > rad + 6 || dc < -rad - 6) continue;
-          const dr = (r - R.r) * 2.1, d = Math.sqrt(dc * dc + dr * dr);
-          const w = Math.exp(-(((d - rad) / 1.8) ** 2)) * R.amp * Math.max(0, 1 - age / RIP_LIFE);
+          const dr = (r - Rp.r) * 2.1, d = Math.sqrt(dc * dc + dr * dr);
+          const w = Math.exp(-(((d - rad) / 1.8) ** 2)) * Rp.amp * Math.max(0, 1 - ag / RIP_LIFE);
           off += w * 2.2 * Math.sin(d * 0.9); if (w > hl) hl = w;
         }
         const shim = c >= ha && c <= hb ? hShim : 0;
-        const dx = Math.round((rn - 0.5) * (0.8 + 1.5 * p + 2 * shim) + off);
-        const sc = c + dx;
-        if (m >= 0 && sc >= 0 && sc < cols && p < 0.34) {
-          const src = m * cols + sc;
-          if (stampA[src] === stamp && cchar[src] !== C_SP && !(ckind[src] & 2)) {
-            const cc = ccol[src], lv = (cc % LEVELS) / 15, sp = (cc / LEVELS) | 0;
-            // Only real lights reflect, as vertical columns that break up and dim with depth.
-            const g = vnoise(c * 0.8 + 17, r * 0.22 - gT * (reduced ? 0.15 : 0.5));
-            if (lv > 0.62 && sp !== P_SCR && g > 0.3 + 0.9 * p - 0.15 * shim) {
-              put(i, p < 0.2 ? C_BAR : C_COLON, sp, lv * (0.66 - 0.9 * p) * reflA * (1 + 0.3 * shim), 0);
-              continue;
-            }
+        const dx = Math.round((rn - 0.5) * (amp + 2.5 * shim) * (1 + 0.12 * (r - hr)) + off);
+        const cc = clamp(c + dx, 0, cols - 1);
+        // The aurora's glow: soft green streaks across the whole bay, under the mirrored town.
+        const ac = aurCol[cc];
+        if (ac > 0.05) {
+          const st = noise(x / (M * 0.012) + 0.37, r * 0.05 + gT * 0.01);
+          const a = ac * aurRefl * (0.42 - 0.26 * p) * (st > 0.5 ? 1 : 0.35) * fadeA;
+          R += aurCR[cc] * a; G += aurCG[cc] * a; B += aurCB[cc] * a;
+          if (a > 0.17) { k = st > 0.72 ? C['='] : C['~']; e = 20 * a; }
+        }
+        if (rm >= 0) {
+          const si = rm * cols + cc;
+          const lum = CR[si] * 0.3 + CG[si] * 0.59 + CB[si] * 0.11, ly = LAY[si];
+          if (lum > 30 && ly !== 0 && ly !== 5 && ly !== 6) {
+            // Lit structures throw strong broken columns of their own colour; unlit walls stay faint.
+            const wt = lum > 95 ? 1.05 : lum > 60 ? 0.5 : 0.22;
+            const s = fade * wt * (rn > 0.36 ? 1 : 0.3) * (1 + 0.3 * shim);
+            const q = Math.min(0.9, s * 0.95);
+            R += (CR[si] * 1.05 - R) * q; G += (CG[si] * 1.05 - G) * q; B += (CB[si] * 1.0 - B) * q;
+            if (s * lum > 40) { k = rn > 0.7 ? C['='] : rn > 0.56 ? C['-'] : C['~']; e = Math.min(140, Math.max(EMI[si], 30) * s * 0.9); }
           }
         }
-        if (hl > 0.3) { put(i, hl > 0.7 ? C_o : C_TILDE, P_RIP, 0.3 + 0.5 * Math.min(1, hl), 0); continue; }
-        // Open water: a sparse, dim, slow ripple layer, tinted by the aurora above where it is bright.
-        const rq = vnoise(c * 0.07 - gT * 0.12 * dir, r * 1.3);
-        if (rq < 0.66) continue;
-        let wp = P_WATER, wb = (rq > 0.7 ? 0.2 : 0.16) * fade + 0.04;
-        const ac = aurColMax[clamp(c, 0, cols - 1)];
-        if (ac > 0.45 && hash2(c, r) < 0.5) { wp = AUR[aurMode][0]; wb = Math.min(0.3, 0.1 + 0.25 * (ac - 0.45)) * fade * reflA + 0.03; }
-        put(i, rq > 0.7 ? C_TILDE : C_DOT, wp, wb, 0);
+        // Moon glitter.
+        if (moonA > 0) {
+          const gx = (x + (rn - 0.5) * 3 * cw - mx) / gw, g = Math.exp(-gx * gx) * moonA * 0.55 * (1 - 0.5 * p);
+          if (g > 0.05 && rn > 0.5) { R += 120 * g; G += 126 * g; B += 140 * g; if (g > 0.25) { k = rn > 0.66 ? C['='] : C['-']; e = Math.max(e, 50 * g); } }
+        }
+        if (hl > 0.3) { const a = Math.min(1, hl); R += RIP[0] * 0.5 * a; G += RIP[1] * 0.5 * a; B += RIP[2] * 0.5 * a; k = hl > 0.7 ? C['o'] : C['~']; }
+        put(i, R, G, B, k, e); LAY[i] = 4;
       }
     }
+    // A darker line under the promenade.
+    for (let c = 0; c < cols; c++) { const i = hr * cols + c; CR[i] *= 0.6; CG[i] *= 0.6; CB[i] *= 0.6; }
   }
 
   // ---------- Chimney steam ----------
@@ -929,11 +1082,11 @@
       steamAcc -= 1;
       for (const k of chims) {
         const hd = houseDelay[k.h];
-        let rate = 0.06;                                   // a faint wisp from every chimney
+        let rate = 0.035;                                  // a faint wisp from every chimney
         if (hd >= 0 && ha - hd >= 0 && ha - hd < 7) rate = 0.75;
         if (Math.random() > rate || nst >= MAXST) continue;
         const i = nst++;
-        stx[i] = (k.c + SH[1] + 0.5) * cw; sty[i] = (k.r + 0.5) * ch;
+        stx[i] = (k.c + SH[k.L] + 0.5) * cw; sty[i] = (k.r + 0.5) * ch;
         stvx[i] = (Math.random() - 0.3) * cw * 0.8; stvy[i] = -ch * (1.2 + Math.random() * 0.8) * (reduced ? 0.5 : 1);
         stage[i] = 0; stlife[i] = 1.8 + Math.random() * 1.4;
       }
@@ -953,8 +1106,8 @@
   function drawSteam() {
     for (let i = 0; i < nst; i++) {
       const a = stage[i] / stlife[i];
-      const chr = a < 0.3 ? C_Q : a < 0.65 ? C_TILDE : C_DOT;
-      putXY(stx[i], sty[i], chr, P_STEAM, 0.75 * (1 - a) + 0.1, 2);
+      const chr = a < 0.3 ? C["'"] : a < 0.65 ? C['~'] : C['.'];
+      putXY(stx[i], sty[i], STEAM, 0.75 * (1 - a) + 0.1, chr, 0, 3);
     }
   }
 
@@ -987,29 +1140,32 @@
   function drawBoats() {
     for (const f of boats) {
       if (!f.user && !reduced && t < T.REFL) continue;
-      const shape = f.shape, n = shape.length, c0 = Math.round(f.x / cw);
-      const kind0 = f.user ? 2 : 0;
-      for (let k = 0; k < n; k++) {
-        const r = f.row - (n - 1 - k), s = shape[k];
+      const shape = f.shape, nn = shape.length, c0 = Math.round(f.x / cw);
+      // Wake behind the stern and a warm smear of cabin light below the hull.
+      const wr = f.row + 1;
+      for (let kk = 1; kk <= 12; kk++) {
+        const c = f.dir > 0 ? c0 - kk : c0 + f.L - 1 + kk;
+        if (c < 0 || c >= cols) continue;
+        const a = 1 - kk / 13, i = f.row * cols + c;
+        if (hash2(c * 3, (skyT * 5) | 0) < 0.3 + 0.5 * a) { CR[i] += 60 * a; CG[i] += 80 * a; CB[i] += 100 * a; CK[i] = kk < 4 ? C['~'] : C['-']; }
+        if (kk > 2 && wr < rows && hash2(c + 9, (skyT * 4) | 0) < 0.4 * a) { const j = wr * cols + c; CR[j] += 40 * a; CG[j] += 54 * a; CB[j] += 70 * a; CK[j] = C['~']; }
+      }
+      if (wr < rows) for (let j = 1; j < f.L - 1; j++) {
+        const c = c0 + j;
+        if (c >= 0 && c < cols) { const i = wr * cols + c; CR[i] += 50; CG[i] += 40; CB[i] += 24; }
+      }
+      for (let kk = 0; kk < nn; kk++) {
+        const r = f.row - (nn - 1 - kk), s = shape[kk];
         if (r <= hr) continue;
         for (let j = 0; j < s.length; j++) {
           const chs = s[j], c = c0 + j;
           if (chs === ' ' || c < 0 || c >= cols) continue;
-          const idx = r * cols + c;
-          if (chs === 'o') put(idx, C_o, P_BOAT_W, 0.85 + 0.15 * hash2(j, (skyT * 2) | 0), kind0 | 1);
-          else if (chs === '*') put(idx, C_STAR, P_WHITE, 0.9 + 0.2 * Math.sin(skyT * 5), kind0 | 1);
-          else if (chs === 'r') put(idx, C_DOT, P_RUN_R, 1, kind0 | 1);
-          else if (chs === 'g') put(idx, C_DOT, P_RUN_G, 1, kind0 | 1);
-          else put(idx, ci(chs), P_BOAT, 0.8, kind0);
+          if (chs === 'o') putC(c, r, BOAT_W, 0.85 + 0.15 * hash2(j, (skyT * 2) | 0), C['o'], 170, 7);
+          else if (chs === '*') putC(c, r, WHITE, 0.9 + 0.1 * Math.sin(skyT * 5), C['*'], 220, 7);
+          else if (chs === 'r') putC(c, r, RUN_R, 1, C['.'], 220, 7);
+          else if (chs === 'g') putC(c, r, RUN_G, 1, C['.'], 220, 7);
+          else putC(c, r, BOATC, 0.8, ci(chs), 0, 7);
         }
-      }
-      const wr = f.row + 1;
-      for (let k = 1; k <= 12; k++) {
-        const c = f.dir > 0 ? c0 - k : c0 + f.L - 1 + k;
-        if (c < 0 || c >= cols) continue;
-        const a = 1 - k / 13;
-        if (hash2(c * 3, (skyT * 5) | 0) < 0.3 + 0.5 * a) put(f.row * cols + c, k < 4 ? C_TILDE : C_DASH, P_RIP, 0.25 + 0.4 * a, kind0);
-        if (k > 2 && wr < rows && hash2(c + 9, (skyT * 4) | 0) < 0.4 * a) put(wr * cols + c, C_TILDE, P_RIP, 0.2 + 0.25 * a, kind0);
       }
     }
     // A whale's back and tail fluke rise near the boat, then slip under again.
@@ -1019,12 +1175,12 @@
       if (a < 0) continue;
       const c0 = Math.round(w.x / cw) - 2;
       const rise = a < 0.5 ? 1 : a < 2.4 ? 3 : a < 3 ? 2 : 0;
-      for (let k = 0; k < rise; k++) {
-        const s = FLUKE[FLUKE.length - 1 - k], r = w.row - k;
-        for (let j = 0; j < s.length; j++) if (s[j] !== ' ') put(r * cols + c0 + j, ci(s[j]), P_WHALE, 0.75, 2);
+      for (let kk = 0; kk < rise; kk++) {
+        const s = FLUKE[FLUKE.length - 1 - kk], r = w.row - kk;
+        for (let j = 0; j < s.length; j++) if (s[j] !== ' ') putC(c0 + j, r, WHALE, 0.9, ci(s[j]), 0, 7);
       }
-      if (a < 1.4) for (let k = 0; k < 5; k++) if (hash2(k, (skyT * 8) | 0) < 0.6) put((w.row + (k < 2 ? 0 : 1)) * cols + c0 - 1 + k + (k > 1 ? 1 : 0), C_TILDE, P_SPRAY, 0.6, 2);
-      if (a > 2.2 && a < 3.4) for (let k = 0; k < 7; k++) if (hash2(k + 5, (skyT * 8) | 0) < 0.5) put(w.row * cols + c0 - 1 + k, k & 1 ? C_DOT : C_TILDE, P_SPRAY, 0.55 * (3.4 - a), 2);
+      if (a < 1.4) for (let kk = 0; kk < 5; kk++) if (hash2(kk, (skyT * 8) | 0) < 0.6) putC(c0 - 1 + kk + (kk > 1 ? 1 : 0), w.row + (kk < 2 ? 0 : 1), SPRAY, 0.7, C['~'], 40, 7);
+      if (a > 2.2 && a < 3.4) for (let kk = 0; kk < 7; kk++) if (hash2(kk + 5, (skyT * 8) | 0) < 0.5) putC(c0 - 1 + kk, w.row, SPRAY, 0.6 * (3.4 - a), kk & 1 ? C['.'] : C['~'], 30, 7);
     }
   }
 
@@ -1044,87 +1200,71 @@
   function drawShooters() {
     for (const s of shooters) {
       const a = 1 - s.age / s.life, sp = Math.hypot(s.vx, s.vy), ux = s.vx / sp, uy = s.vy / sp;
-      const chr = ux * uy > 0 ? C_BS : C_SL;
-      for (let k = 0; k < 12; k++) {
+      const chr = ux * uy > 0 ? C['\\'] : C['/'];
+      for (let k = 11; k >= 0; k--) {
         const x = s.x - ux * k * cw * 0.9, y = s.y - uy * k * cw * 0.9;
-        if (y >= yH - eH * ch) continue;
-        putXY(x, y, k === 0 ? C_STAR : k < 4 ? chr : C_DOT, k === 0 ? P_WHITE : P_STAR, a * (1.1 - k * 0.08), k === 0 ? 3 : 2);
+        if (y >= (rb - eH) * ch) continue;
+        putXY(x, y, [230, 236, 255], a * (1 - k * 0.07), k === 0 ? C['*'] : k < 4 ? chr : C['.'], 200 * a * (1 - k / 12), 0);
       }
     }
   }
 
   // ---------- Drawing ----------
-  // Bucket by colour so fillStyle changes once per colour, not once per cell.
-  function drawCells(alpha) {
+  // Quantise, bucket by colour and draw; fill the backing and glow images.
+  function drawCells() {
+    const bd = bImg.data, ed = eImg.data;
     counts.fill(0);
-    for (let i = 0; i < nT; i++) counts[ccol[touched[i]]]++;
+    let nl = 0;
+    for (let i = 0; i < n; i++) {
+      const R = CR[i], G = CG[i], B = CB[i];
+      const r = Math.min(255, R * 1.22 + 6), g = Math.min(255, G * 1.22 + 6), b = Math.min(255, B * 1.22 + 6);
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      keys[i] = key; counts[key]++;
+      if (CK[i]) nl++;
+      const j = i * 4;
+      // Backing tiles only behind built masses; sky, aurora and water keep a near-black ground so their glyphs read.
+      const lay = LAY[i], bk = lay === 0 ? 0.1 : lay === 5 ? 0.12 : lay === 6 ? 0.08 : lay === 4 ? 0.14 : lay === 1 ? 0.1 : 0.42;
+      bd[j] = R * bk; bd[j + 1] = G * bk; bd[j + 2] = B * bk; bd[j + 3] = 255;
+      const e = EMI[i];
+      if (e) { const s = e / 255; ed[j] = Math.min(255, R) * s; ed[j + 1] = Math.min(255, G) * s; ed[j + 2] = Math.min(255, B) * s; ed[j + 3] = 255; }
+      else { ed[j] = 0; ed[j + 1] = 0; ed[j + 2] = 0; ed[j + 3] = 0; }
+    }
+    letters = nl;
+    bctx.putImageData(bImg, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(back, 0, 0, cols * cw, rows * ch);
+
     let acc = 0;
-    for (let c = 0; c < NCOLOR; c++) { const n = counts[c]; counts[c] = acc; acc += n; }
-    for (let i = 0; i < nT; i++) { const c = touched[i]; order[counts[ccol[c]]++] = c; }
-    let cur = -1, n = 0, fw = -1;
-    for (let i = 0; i < nT; i++) {
-      const c = order[i];
-      if (cchar[c] === C_SP) continue;
-      const f = ckind[c] & 2;
-      if (f !== fw) { fw = f; ctx.globalAlpha = f ? 1 : alpha; }
-      const cc = ccol[c];
-      if (cc !== cur) { cur = cc; ctx.fillStyle = COLSTR[cc]; }
-      const row = (c / cols) | 0;
-      ctx.fillText(CH[cchar[c]], (c - row * cols) * cw, row * ch);
-      n++;
+    for (let c = 0; c < NKEY; c++) { const v = counts[c]; counts[c] = acc; acc += v; }
+    for (let i = 0; i < n; i++) order[counts[keys[i]]++] = i;
+    ctx.textBaseline = 'top';
+    ctx.font = cellFont;
+    let cur = -1;
+    for (let k = 0; k < n; k++) {
+      const i = order[k], ky = keys[i];
+      if (CK[i] === 0) continue;
+      if (ky !== cur) { cur = ky; ctx.fillStyle = colStr(ky); }
+      const row = (i / cols) | 0;
+      ctx.fillText(CH[CK[i]], (i - row * cols) * cw, row * ch);
     }
-    ctx.globalAlpha = 1;
-    letters = n;
-  }
 
-  // Light halos: one pre-rendered radial sprite per palette entry.
-  let halos = [];
-  function makeHalos() {
-    const R = Math.max(6, cw * 2.2);
-    halos = PAL.map(([r, g, b]) => {
-      const c = document.createElement('canvas');
-      c.width = c.height = Math.ceil(R * 2);
-      const x = c.getContext('2d'), gr = x.createRadialGradient(R, R, 0, R, R, R);
-      gr.addColorStop(0, 'rgba(255,255,255,0.7)');
-      gr.addColorStop(0.2, `rgba(${r | 0},${g | 0},${b | 0},0.6)`);
-      gr.addColorStop(0.55, `rgba(${r | 0},${g | 0},${b | 0},0.14)`);
-      gr.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
-      x.fillStyle = gr; x.fillRect(0, 0, c.width, c.height);
-      return c;
-    });
-  }
-  function drawHalos(alpha) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < nT; i++) {
-      const c = touched[i];
-      if (!(ckind[c] & 1) || cchar[c] === C_SP) continue;
-      const img = halos[(ccol[c] / LEVELS) | 0], row = (c / cols) | 0;
-      ctx.globalAlpha = clb[c] * (ckind[c] & 2 ? 1 : alpha) * 0.5;
-      ctx.drawImage(img, (c - row * cols + 0.5) * cw - img.width / 2, (row + 0.5) * ch - img.height / 2);
-    }
-    ctx.restore();
-  }
-
-  // Bloom: shrink the frame, remove the background with 'difference', blur, and add it back on top.
-  const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
-  const GLOW_DIV = 5, GLOW_A = 0.7;
-  function drawGlow() {
-    const gw = Math.ceil(W / GLOW_DIV), gh = Math.ceil(H / GLOW_DIV);
-    if (glow.width !== gw || glow.height !== gh) { glow.width = gw; glow.height = gh; }
-    gctx.setTransform(1, 0, 0, 1, 0, 0);
+    // Bloom from emissive cells (windows, lamps, Harpa, the aurora's edge), blurred at grid resolution.
+    ectx.putImageData(eImg, 0, 0);
     gctx.globalCompositeOperation = 'copy';
-    gctx.filter = 'blur(2px)';
-    gctx.drawImage(canvas, 0, 0, gw, gh);
+    gctx.filter = 'blur(1.3px)';
+    gctx.drawImage(emis, 0, 0);
     gctx.filter = 'none';
-    gctx.globalCompositeOperation = 'difference';
-    gctx.setTransform(gw / W, 0, 0, gh / H, 0, 0);
-    gctx.fillStyle = bgGrad;
-    gctx.fillRect(0, 0, W, H);
+    hctx.globalCompositeOperation = 'copy';
+    hctx.filter = 'blur(3.5px)';
+    hctx.drawImage(emis, 0, 0);
+    hctx.filter = 'none';
     ctx.save();
+    ctx.imageSmoothingEnabled = true;
     ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = GLOW_A;
-    ctx.drawImage(glow, 0, 0, W, H);
+    ctx.globalAlpha = 0.55;
+    ctx.drawImage(glow, 0, 0, cols * cw, rows * ch);
+    ctx.globalAlpha = 0.45;
+    ctx.drawImage(halo, 0, 0, cols * cw, rows * ch);
     ctx.restore();
   }
 
@@ -1143,8 +1283,8 @@
   }
   function drawTitle(alpha) {
     const tc = titleClock();
-    const n = titleCount(tc);
-    if (!n || alpha < 0.01) return;
+    const nn = titleCount(tc);
+    if (!nn || alpha < 0.01) return;
     const full = TITLE_A + TITLE_B;
     const tf = Math.round(clamp(Math.min(W * 0.075, H * 0.062), 18, 60));
     ctx.save();
@@ -1156,7 +1296,7 @@
     ctx.globalAlpha = alpha;
     ctx.shadowColor = 'rgba(150,90,255,0.9)';
     ctx.shadowBlur = tf * 0.45;
-    for (let k = 0; k < n; k++) {
+    for (let k = 0; k < nn; k++) {
       const s = full[k];
       if (s === ' ') continue;
       const tk = k < TITLE_A.length ? T.TITLE + k * TA_STEP : TB_START + (k - TITLE_A.length) * TB_STEP;
@@ -1166,7 +1306,7 @@
     }
     // Blinking caret while typing and a moment after.
     const doneT = TB_START + TITLE_B.length * TB_STEP;
-    if (!reduced && tc < doneT + 1.6 && (skyT % 0.8) < 0.45) { ctx.fillStyle = '#c9ffe0'; ctx.fillText('_', x0 + n * adv, y); }
+    if (!reduced && tc < doneT + 1.6 && (skyT % 0.8) < 0.45) { ctx.fillStyle = '#c9ffe0'; ctx.fillText('_', x0 + nn * adv, y); }
     // Icelandic / Chinese line under the title once it is complete.
     const sub = smooth((tc - doneT - 0.2) / 0.8);
     if (sub > 0) {
@@ -1181,25 +1321,19 @@
   }
 
   function render() {
-    ctx.fillStyle = bgGrad;
+    ctx.fillStyle = '#030810';
     ctx.fillRect(0, 0, W, H);
-    ctx.textBaseline = 'top';
-    ctx.font = cellFont;
-    const alpha = reduced ? 1 : Math.min(smooth(t / 0.8), 1 - smooth((t - T.FADE) / T.FADE_DUR));
-    stamp++; nT = 0; built = 0; resolving = 0;
-    drawStars();
+    EMI.fill(0);
+    fadeA = reduced ? 1 : Math.min(1, 1 - smooth((t - T.FADE) / T.FADE_DUR));
+    drawSky();
     drawAurora();
     drawShooters();
+    drawStructures();
     drawSteam();
-    if (alpha > 0.001) {
-      drawSprites();
-      drawWater();
-      drawBoats();
-    } else drawBoats();
-    drawCells(alpha);
-    drawHalos(alpha);
-    drawGlow();
-    drawTitle(alpha);
+    drawWater();
+    drawBoats();
+    drawCells();
+    drawTitle(fadeA);
   }
 
   // ---------- Loop, HUD, controls ----------
@@ -1214,7 +1348,7 @@
   }
   function updateHud(now) {
     const tail = paused ? (zh ? '暫停' : 'paused') : `${fps} fps`;
-    const pct = (nSolid ? (100 * built / nSolid) : 0).toFixed(1) + '%';
+    const pct = (nS ? (100 * built / nS) : 0).toFixed(1) + '%';
     hudEl.textContent = W < 640 ? `${phaseName()}  ${pct}  ${tail}`
       : zh ? `階段 ${phaseName()}  完成 ${pct}  字元 ${letters.toLocaleString('en-US')}  ${tail}`
            : `phase ${phaseName()}  built ${pct}  letters ${letters.toLocaleString('en-US')}  ${tail}`;
@@ -1273,8 +1407,8 @@
     if (resolving > 0) music('event', 'resolve');
     if (crossed(a, b, T.LIGHTS)) music('event', 'lights');
     if (crossed(a, b, T.AURORA)) music('event', 'auroraRise');
-    const tc = titleClock(), n = titleCount(tc);
-    if (n > typed1) music('event', 'type', { space: (TITLE_A + TITLE_B)[n - 1] === ' ' });
+    const tc = titleClock(), nn = titleCount(tc);
+    if (nn > typed1) music('event', 'type', { space: (TITLE_A + TITLE_B)[nn - 1] === ' ' });
     if (crossed(tc1, tc, TB_START + TITLE_B.length * TB_STEP + 0.1)) music('event', 'titleDone');
     if (crossed(a, b, T.FADE)) music('event', 'fade');
   }
@@ -1290,11 +1424,9 @@
   const isBuilt = t0 => reduced || (t >= t0 && t < T.FADE + T.FADE_DUR * 0.6);
   function onChurch(x, y) {
     if (!isBuilt(T.CHURCH + 0.8)) return false;
-    const c = x / cw - SH[1], r = y / ch, d = Math.abs(c - kc - 0.5);
-    if (r > pr + 1.5 || d > chHW + 1) return false;
-    if (d <= tw + 1.5) return r >= chTop - 1.5;
-    const i = clamp(Math.floor((d - tw - 1) / pw), 0, NPIER - 1);
-    return r >= pr - pierH[i] - 1.5;
+    const X = (x - (kc + SH[1] + 0.5) * cw) / chS, Y = ((gB + 1) * ch - y) / chS, ax = Math.abs(X);
+    if (Y < -1 || ax > WING + 1) return false;
+    return Y <= Math.max(chTopAt(ax), ax < 1.5 ? CH_H : 0) + 1.5;
   }
   function onHarpa(x, y) {
     if (!isBuilt(T.HARPA + 0.8)) return false;
@@ -1304,14 +1436,15 @@
   function onVoyager(x, y) {
     if (!isBuilt(T.VOY + 0.6)) return false;
     const c = x / cw - SH[2], r = y / ch;
-    return c >= v0 - 1.5 && c <= v1 + 2 && r >= vTop - 1.5 && r <= hr + 1.5;
+    return c >= v0 - 1.5 && c <= v1 + 2 && r >= vTop - 1.5 && r <= hr + 0.5;
   }
   function onTown(x, y) {
     if (!isBuilt(T.TOWN + 1)) return false;
-    const c = x / cw - SH[1], r = y / ch;
-    if (c < hillL || r > hr + 0.5) return false;
-    for (const h of houses) if (c >= h.c0 - 1.5 && c <= h.c1 + 2.5 && r >= h.top - 1.5 && r <= h.b + 1.5) return true;
-    return r >= hillTop(clamp(c, 0, cols)) - 0.5;
+    const r = y / ch;
+    if (r > hr + 0.5) return false;
+    for (const h of houses) { const c = x / cw - SH[h.L]; if (c >= h.c0 - 1.5 && c <= h.c1 + 2.5 && r >= h.top - 1.5 && r <= h.b + 1.5) return true; }
+    const c = x / cw - SH[1];
+    return c >= hillL && c <= hillR && r >= hillTop(c) - 0.5;
   }
   function ripple(x, y, amp) {
     if (rips.length > 10) rips.shift();
@@ -1328,9 +1461,9 @@
       voyT = skyT;
       music('event', 'voyager', { x: x / W });
     } else if (onTown(x, y)) {
-      const c = x / cw - SH[1], R = Math.max(14, cols * 0.18);
+      const R = Math.max(14, cols * 0.18);
       houseT = skyT;
-      houses.forEach((h, i) => { const d = Math.abs(h.cx - c); houseDelay[i] = d < R ? d * 0.035 : -1; });
+      houses.forEach((h, i) => { const d = Math.abs(h.cx - (x / cw - SH[h.L])); houseDelay[i] = d < R ? d * 0.035 : -1; });
       music('event', 'houses', { x: x / W });
     } else if (y > yH + ch) {
       ripple(x, y, 1.4);
@@ -1339,7 +1472,7 @@
       music('event', 'boat', { x: x / W });
     } else {
       aurPrev = aurMode;   // the previous mode stays outside the spreading front
-      aurMode = (aurMode + 1) % AUR.length;
+      aurMode = (aurMode + 1) % AURC.length;
       surgeT = skyT; surgeC = x / cw;
       music('event', 'aurora', { x: x / W, mode: aurMode });
     }
