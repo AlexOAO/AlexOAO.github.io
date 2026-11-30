@@ -122,6 +122,7 @@
 
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const T_START = reduced ? 18.5 : 0;   // reduced motion: open (and stay) on the finished night view
+  const CALM = reduced ? 0.4 : 1;       // speed of haze drift and twinkles
   const RES = 0.45;                     // seconds a cell spends as scrambled glyphs before it resolves
   const MONO = 'Menlo, Consolas, "DejaVu Sans Mono", monospace';
 
@@ -151,82 +152,111 @@
     const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
     return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
   }
-
-  // ---------- Characters & colours ----------
-  const CH = [];
-  const ci = s => { let i = CH.indexOf(s); if (i < 0) { CH.push(s); i = CH.length - 1; } return i; };
-  const C_SP = ci(' '); // occluder: hides what is behind, never drawn
-  const C_SL = ci('/'), C_BS = ci('\\'), C_BAR = ci('|'), C_HASH = ci('#'), C_EQ = ci('='),
-        C_US = ci('_'), C_DASH = ci('-'), C_DOT = ci('.'), C_STAR = ci('*'), C_PLUS = ci('+'), C_o = ci('o'),
-        C_O = ci('O'), C_AT = ci('@'), C_COLON = ci(':'), C_LB = ci('['), C_RB = ci(']'), C_CARET = ci('^'),
-        C_TILDE = ci('~'), C_n = ci('n'), C_u = ci('u'), C_v = ci('v'), C_LP = ci('('), C_RP = ci(')'),
-        C_Q = ci("'"), C_COMMA = ci(','), C_i = ci('i'), C_AMP = ci('&'), C_s = ci('s'), C_GT = ci('>'), C_LT = ci('<');
-  const SCR = [...'01#$%&*+=?@<>/\\:;'].map(ci);   // scrambled glyphs a cell shows before it resolves
-  const STAR_G = [C_DOT, C_DOT, C_Q, C_PLUS, C_DOT, C_STAR, C_DOT];
-  const letter = s => ci(s);
-  const MIRROR = { '/': '\\', '\\': '/', '[': ']', ']': '[', '(': ')', ')': '(', '<': '>', '>': '<', ',': '.', "'": "'" };
-
-  const LEVELS = 16;
-  const PAL = [];
-  const pal = (r, g, b) => { PAL.push([r, g, b]); return PAL.length - 1; };
-  const P_WHITE = pal(255, 255, 255), P_SCR = pal(255, 196, 120), P_STAR = pal(204, 212, 255), P_MW = pal(150, 156, 222);
-  const P_MOON = pal(255, 230, 168), P_MOON_D = pal(112, 112, 168);
-  const P_ATLAS = pal(118, 124, 190), P_SNOW = pal(218, 228, 255);
-  const P_MED = pal(168, 92, 86), P_MED_E = pal(222, 142, 108), P_WOFF = pal(92, 62, 76);
-  const P_WIN = [pal(255, 196, 110), pal(255, 168, 80), pal(255, 228, 170)];
-  const P_ROOF = pal(70, 170, 126);
-  const P_K_D = pal(150, 108, 132), P_K = pal(240, 158, 96), P_K_E = pal(255, 196, 128), P_K_HI = pal(255, 232, 176);
-  const P_TILE = pal(76, 214, 190), P_BRASS = pal(255, 206, 96);
-  const P_WALL_D = pal(120, 72, 84), P_WALL = pal(214, 112, 84), P_WALL_E = pal(244, 152, 104);
-  const P_GATE_D = pal(140, 110, 130), P_GATE = pal(230, 170, 118), P_GATE_E = pal(255, 210, 150), P_GOLD = pal(255, 216, 120);
-  const P_PASS = pal(255, 170, 90);
-  const P_PALM = pal(58, 128, 86), P_PALM_L = pal(130, 178, 92), P_TRUNK = pal(140, 96, 64);
-  const P_TARP = pal(238, 228, 210), P_BULB = pal(255, 228, 150), P_EMBER = pal(255, 110, 40), P_WOOD = pal(176, 112, 70),
-        P_CLAY = pal(204, 110, 70);
-  const P_SMOKE = pal(176, 176, 198), P_SMOKE_W = pal(255, 200, 152);
-  const P_FLOOR = pal(130, 96, 96), P_POOL = pal(255, 200, 112), P_LANT = pal(255, 204, 100);
-  const P_PEOPLE = pal(206, 150, 118), P_CAL = pal(76, 176, 116), P_HORSE = pal(196, 156, 124);
-  const P_ROCKET = pal(255, 225, 170);
-  const FW = [pal(255, 206, 96), pal(80, 220, 200), pal(255, 120, 140), pal(255, 160, 70), P_WHITE];
-
-  // Colour strings cached per (palette entry, brightness level).
-  const NCOLOR = PAL.length * LEVELS;
-  const COLSTR = new Array(NCOLOR);
-  PAL.forEach(([r, g, b], p) => {
-    for (let l = 0; l < LEVELS; l++) {
-      // Top levels overshoot 1 and wash toward white, so lit characters read as glowing.
-      const m = 0.18 + 1.12 * l / (LEVELS - 1), w = Math.max(0, m - 1) * 170;
-      const lift = v => Math.min(255, v * m + w) | 0;
-      COLSTR[p * LEVELS + l] = `rgb(${lift(r)},${lift(g)},${lift(b)})`;
+  // Tileable fbm texture for the sky haze and the paving.
+  const CNX = 256, CNY = 64;
+  const NOISE = new Float32Array(CNX * CNY);
+  (function buildNoise() {
+    const r = mulberry32(919);
+    let amp = 1, tot = 0;
+    for (let o = 0; o < 5; o++) {
+      const gx = 6 << o, gy = Math.min(3 << o, 32);
+      const lat = new Float32Array(gx * gy);
+      for (let i = 0; i < lat.length; i++) lat[i] = r();
+      for (let y = 0; y < CNY; y++) {
+        const fy = y / CNY * gy, y0 = fy | 0, ty = smooth(fy - y0), y1 = (y0 + 1) % gy;
+        for (let x = 0; x < CNX; x++) {
+          const fx = x / CNX * gx, x0 = fx | 0, tx = smooth(fx - x0), x1 = (x0 + 1) % gx;
+          const a = lat[y0 * gx + x0], b = lat[y0 * gx + x1], c = lat[y1 * gx + x0], d = lat[y1 * gx + x1];
+          NOISE[y * CNX + x] += amp * (a + (b - a) * tx + (c - a + (a - b - c + d) * tx) * ty);
+        }
+      }
+      tot += amp; amp *= 0.5;
     }
-  });
+    let lo = 1e9, hi = -1e9;
+    for (let i = 0; i < NOISE.length; i++) { const v = NOISE[i] / tot; NOISE[i] = v; if (v < lo) lo = v; if (v > hi) hi = v; }
+    for (let i = 0; i < NOISE.length; i++) NOISE[i] = (NOISE[i] - lo) / (hi - lo);
+  })();
+  function noise(u, v) {
+    u = (u - Math.floor(u)) * CNX; v = (v - Math.floor(v)) * CNY;
+    const x0 = u | 0, y0 = v | 0, fx = u - x0, fy = v - y0;
+    const x1 = (x0 + 1) & (CNX - 1), y1 = (y0 + 1) & (CNY - 1), r0 = y0 * CNX, r1 = y1 * CNX;
+    const a = NOISE[r0 + x0], b = NOISE[r0 + x1], c = NOISE[r1 + x0], d = NOISE[r1 + x1];
+    return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
+  }
+
+  // ---------- Glyphs ----------
+  const CH = [' '];
+  const ci = s => { let i = CH.indexOf(s); if (i < 0) { CH.push(s); i = CH.length - 1; } return i; };
+  const set = s => Uint8Array.from([...s].map(ci));
+  const G_SKY = set('    ...:');
+  const G_RES = set('01#$%&*+=?@<>/\\:;');
+  const G_PAVE = set('.,_.-,.:');
+  const C = {};
+  for (const s of '.:-_=~+*^/\\|#()[]<>AoOinuvxIlTL\'`,!@%&8') C[s] = ci(s);
+  const MIRROR = { '/': '\\', '\\': '/', '[': ']', ']': '[', '(': ')', ')': '(', '<': '>', '>': '<', ',': '.', "'": "'" };
+  const gl = s => typeof s === 'number' ? s : ci(s);
+
+  // Colour keys: 5 bits per channel, so fillStyle changes once per quantised colour.
+  const NKEY = 32768;
+  const COLSTR = new Array(NKEY);
+  const colStr = k => COLSTR[k] || (COLSTR[k] = `rgb(${(k >> 10) * 8 + 4},${((k >> 5) & 31) * 8 + 4},${(k & 31) * 8 + 4})`);
+  const counts = new Uint32Array(NKEY);
+
+  // ---------- Materials: colour when fully lit, emission, lighting type ----------
+  const TY_MOON = 0, TY_FLOOD = 1, TY_WIN = 2, TY_KOUT = 3, TY_FIN = 4, TY_GATE = 5, TY_PASS = 6, TY_BULB = 7,
+        TY_EMBER = 8, TY_LANT = 9, TY_WALL = 10, TY_STALL = 11, TY_MED = 12;
+  const MR = [], MG = [], MB = [], ME = [], MT = [];
+  const mat = (r, g, b, e, ty) => { MR.push(r); MG.push(g); MB.push(b); ME.push(e); MT.push(ty); return MR.length - 1; };
+  const M_ATL = mat(62, 60, 104, 0, TY_MOON), M_ATL_L = mat(92, 90, 142, 0, TY_MOON), M_RIDGE = mat(128, 130, 186, 0, TY_MOON),
+        M_SNOW = mat(196, 206, 238, 0, TY_MOON);
+  const M_FMED = mat(132, 78, 78, 0, TY_MED), M_FROOF = mat(176, 108, 96, 0, TY_MED), M_FWIN = mat(255, 182, 104, 70, TY_WIN),
+        M_FMIN = mat(176, 124, 100, 0, TY_MED), M_FMINE = mat(220, 164, 120, 0, TY_MED), M_FTILE = mat(70, 160, 140, 0, TY_MED),
+        M_DOME = mat(190, 192, 186, 0, TY_MED);
+  const M_MED = mat(184, 100, 82, 0, TY_MED), M_MED2 = mat(164, 86, 76, 0, TY_MED), M_MED3 = mat(204, 122, 92, 0, TY_MED),
+        M_MROOF = mat(232, 148, 108, 0, TY_MED), M_WIN = mat(255, 198, 120, 110, TY_WIN), M_WIND = mat(255, 160, 80, 100, TY_WIN),
+        M_GRNR = mat(64, 150, 110, 0, TY_FLOOD), M_GRNRD = mat(40, 100, 76, 0, TY_FLOOD), M_HALL = mat(212, 140, 96, 0, TY_FLOOD);
+  const M_K = mat(232, 156, 96, 0, TY_KOUT), M_KE = mat(255, 204, 136, 0, TY_KOUT), M_KD = mat(146, 88, 58, 0, TY_KOUT),
+        M_KPAN = mat(255, 216, 146, 90, TY_KOUT), M_KWIN = mat(255, 178, 84, 150, TY_KOUT), M_TILE = mat(72, 200, 178, 40, TY_KOUT),
+        M_FIN = mat(255, 206, 96, 150, TY_FIN);
+  const M_PALM = mat(14, 30, 24, 0, TY_MOON), M_PALMR = mat(40, 48, 32, 0, TY_FLOOD), M_TRUNK = mat(40, 30, 26, 0, TY_MOON);
+  const M_WALL = mat(216, 112, 82, 0, TY_WALL), M_WALLE = mat(246, 154, 106, 0, TY_WALL), M_WALLD = mat(150, 72, 60, 0, TY_WALL),
+        M_HOLE = mat(80, 38, 36, 0, TY_WALL);
+  const M_G = mat(216, 162, 112, 0, TY_GATE), M_GE = mat(255, 216, 158, 0, TY_GATE), M_GD = mat(150, 104, 80, 0, TY_GATE),
+        M_GC = mat(240, 190, 130, 0, TY_GATE), M_GINS = mat(255, 206, 120, 30, TY_GATE), M_PASS = mat(255, 160, 80, 0, TY_PASS);
+  const M_TARP = mat(240, 230, 210, 0, TY_STALL), M_TARPD = mat(186, 170, 150, 0, TY_STALL), M_STRIPE = mat(214, 96, 70, 0, TY_STALL),
+        M_SIGN = mat(70, 44, 32, 0, TY_STALL), M_WOOD = mat(170, 110, 66, 0, TY_STALL), M_WOODD = mat(104, 64, 42, 0, TY_STALL),
+        M_INT = mat(255, 172, 92, 70, TY_STALL), M_COOK = mat(58, 34, 28, 0, TY_STALL), M_FOOD = mat(240, 172, 92, 0, TY_STALL),
+        M_OLIVE = mat(130, 160, 64, 0, TY_STALL), M_ORNG = mat(255, 150, 40, 30, TY_STALL), M_CLAY = mat(210, 112, 70, 0, TY_STALL),
+        M_BULB = mat(255, 230, 156, 170, TY_BULB), M_WIRE = mat(96, 74, 58, 0, TY_STALL), M_EMBER = mat(255, 110, 40, 170, TY_EMBER),
+        M_LANT = mat(255, 206, 100, 190, TY_LANT), M_BRASS = mat(214, 164, 78, 0, TY_STALL), M_PEOPLE = mat(118, 80, 64, 0, TY_STALL),
+        M_POLE = mat(84, 58, 44, 0, TY_STALL);
+  const LANDMARK = new Uint8Array(MT.length);
+  MT.forEach((ty, m) => { if (ty === TY_KOUT || ty === TY_FIN || ty === TY_GATE || ty === TY_PASS) LANDMARK[m] = 1; });
 
   // ---------- Canvas, grid, layout ----------
   const canvas = document.getElementById('c');
   const ctx = canvas.getContext('2d');
   const hudEl = document.getElementById('hud');
   const hintEl = document.getElementById('hint');
+  const back = document.createElement('canvas'), bctx = back.getContext('2d', { willReadFrequently: true });
+  const emis = document.createElement('canvas'), ectx = emis.getContext('2d', { willReadFrequently: true });
+  const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
+  const halo = document.createElement('canvas'), hctx = halo.getContext('2d');
+  let bImg = null, eImg = null;
 
-  let W = 0, H = 0, fs = 10, cw = 6, ch = 11, cols = 0, rows = 0, hr = 0, yH = 0, port = false;
-  let cellFont = '', bgGrad = null;
-  let stampA, cchar, ccol, ckind, clb, touched, order, nT = 0, stamp = 0;
-  const counts = new Uint32Array(NCOLOR);
+  let W = 0, H = 0, fs = 9, cw = 6, ch = 10, cols = 0, rows = 0, n = 0, hr = 0, yH = 0, M = 500, port = false, cellFont = '';
+  let CR, CG, CB, CK, EMI, OVK, LAY, HSH, keys, order, POOL;
   let needResize = true, dirty = true;
   // Landmark geometry (cells)
-  let kcK = 0, eK = 0, nKB = 0, topK = 0, eL = 2, globeRows = [];
-  let gc = 0, ghw = 0, gTop = 0, gArchCx = 0, gArchCy = 0, gR = 0, gBW = 0;
-  let wallTop = 0, wallC0 = 0, wallH = 0;
-  let sTop = 0, sBot = 0, stalls = [], lanterns = [];
+  let kcK = 0, eK = 0, eL = 2, topK = 0, globeRows = [];
+  let gc = 0, ghw = 0, gTop = 0;
+  let wallH = 0, wallTop = 0, mosC0 = 0;
+  let bB = 0, bF = 0, sTopF = 0, stalls = [], lanterns = [];
   let moonX = 0, moonY = 0, moonR = 0;
   let ridge = null;
-  // Sprites: every static cell of the scene, with its build time and colour group.
-  let nS = 0, nMid = 0, sC, sR, sCh, sP, sB, sT0, sL, sG, sY, sX, sF;
-  let nSolid = 0;
-  let stars = [], milky = [];
-
-  const G_STATIC = 0, G_WIN = 1, G_KOUT = 2, G_FIN = 3, G_WALL = 4, G_GATE = 5, G_PASS = 6, G_BULB = 7, G_EMBER = 8,
-        G_LANT = 9, G_PALM = 10;
-  const F_HALO = 1, F_EDGE = 2;
+  let titleTf = 32, titleY = 0;
+  // Structure cells: column, row, glyph, material, layer, settle time, light-on time, height fraction, aux, shade.
+  let nS = 0, nMid = 0, sCol, sRow, sCh, sMat, sGrp, sT0, sOn, sY, sX, sSh;
 
   function resize() {
     needResize = false;
@@ -238,731 +268,952 @@
     canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    fs = clamp(Math.round(Math.min(W, H) / 90), 7, 13);
+    fs = clamp(Math.round(Math.min(W, H * 1.25) / 112), 7, 11);
     cellFont = `${fs}px ${MONO}`;
     ctx.font = cellFont;
     cw = ctx.measureText('M').width || fs * 0.6;
     ch = Math.round(fs * 1.15);
     cols = Math.ceil(W / cw);
     rows = Math.ceil(H / ch);
-    hr = Math.round(H * (port ? 0.58 : 0.6) / ch);
+    n = cols * rows;
+    hr = Math.round(H * 0.6 / ch);
     yH = hr * ch;
-    const n = cols * rows;
-    stampA = new Uint32Array(n);
-    cchar = new Uint8Array(n); ccol = new Uint16Array(n); ckind = new Uint8Array(n); clb = new Float32Array(n);
-    touched = new Int32Array(n); order = new Int32Array(n); stamp = 0;
+    M = Math.min(W, H * 0.95);
 
-    bgGrad = ctx.createLinearGradient(0, 0, 0, H);
-    const hf = yH / H;
-    bgGrad.addColorStop(0, '#03041a');
-    bgGrad.addColorStop(hf * 0.55, '#080b2c');
-    bgGrad.addColorStop(hf * 0.92, '#24132c');   // the city's warm haze low in the sky
-    bgGrad.addColorStop(hf, '#1a0e1c');
-    bgGrad.addColorStop(Math.min(1, hf + 0.04), '#120a12');
-    bgGrad.addColorStop(1, '#06040a');
+    CR = new Float32Array(n); CG = new Float32Array(n); CB = new Float32Array(n);
+    CK = new Uint8Array(n); EMI = new Uint8Array(n); OVK = new Int32Array(n); LAY = new Uint8Array(n);
+    keys = new Uint16Array(n); order = new Int32Array(n); POOL = new Float32Array(n);
+    HSH = new Uint8Array(n);
+    const r = mulberry32(77);
+    for (let i = 0; i < n; i++) HSH[i] = (r() * 256) | 0;
+    back.width = cols; back.height = rows; bImg = bctx.createImageData(cols, rows);
+    emis.width = cols; emis.height = rows; eImg = ectx.createImageData(cols, rows);
+    glow.width = cols; glow.height = rows; halo.width = cols; halo.height = rows;
 
-    makeHalos();
+    moonX = W * (port ? 0.82 : 0.87); moonY = H * (port ? 0.09 : 0.12);
+    moonR = Math.max(ch * 2.2, Math.min(W, H) * 0.045);
+    titleTf = Math.round(clamp(Math.min(W * 0.072, H * 0.058), 16, 56));
+    titleY = H - titleTf * 1.9 - (port ? 34 : 14);
     buildScene();
     dirty = true;
   }
 
   // ---------- Scene construction ----------
   let A = null;
-  function add(L, col, row, chr, p, b, t0, g, y, x, f) {
-    if (col < -6 || col >= cols + 6 || row < 0 || row >= rows) return;
-    A.c.push(col); A.r.push(row); A.ch.push(chr); A.p.push(p); A.b.push(b); A.t0.push(t0);
-    A.l.push(L); A.g.push(g || 0); A.y.push(y || 0); A.x.push(x || 0); A.f.push(f || 0);
+  function add(c, r, k, m, g, t0, on, y, x, sh) {
+    if (c < -8 || c >= cols + 8 || r < 0 || r >= rows) return;
+    A.c.push(c); A.r.push(r); A.k.push(gl(k)); A.m.push(m); A.g.push(g); A.t0.push(t0);
+    A.on.push(on || 0); A.y.push(y || 0); A.x.push(x || 0); A.sh.push(sh == null ? 1 : sh);
   }
 
   function buildScene() {
-    A = { c: [], r: [], ch: [], p: [], b: [], t0: [], l: [], g: [], y: [], x: [], f: [] };
-    // Columns: Koutoubia left of centre, Bab Agnaou right of centre.
-    kcK = Math.round(cols * (port ? 0.27 : 0.3));
-    gc = Math.round(cols * (port ? 0.7 : 0.7));
-    moonX = W * (port ? 0.8 : 0.86); moonY = H * (port ? 0.11 : 0.15);
-    moonR = Math.max(ch * 2.2, Math.min(W, H) * 0.045);
-    wallH = Math.max(5, Math.round(yH * 0.13 / ch));
+    A = { c: [], r: [], k: [], m: [], g: [], t0: [], on: [], y: [], x: [], sh: [] };
+    kcK = Math.round(cols * (port ? 0.25 : 0.3));
+    gc = Math.round(cols * (port ? 0.72 : 0.69));
+    wallH = Math.max(5, Math.round(H * (port ? 0.06 : 0.085) / ch));
     wallTop = hr - wallH;
-    sBot = hr + (port ? 7 : 6); sTop = sBot - 4;
+    // The square: a back row of stalls just below the walls, a front row above the title band.
+    bB = hr + Math.max(4, Math.round(H * 0.065 / ch));
+    bF = port ? hr + Math.round(H * 0.16 / ch) : Math.floor((titleY - titleTf * 1.35) / ch) - 1;
+    bF = Math.max(bF, bB + 5);
 
-    buildMoon();
     buildAtlas();
-    buildMedina();
+    buildFarMedina();
+    buildNearMedina();
     buildKout();
     buildMosque();
     buildPalms(false);
+    buildWalls();
     buildGate();
-    buildWall();
     buildPalms(true);
-    nMid = A.c.length;      // calèches drive in front of this, behind the stalls
-    buildStalls();
-    buildLanterns();
+    nMid = A.c.length;      // calèches drive in front of this, behind the square
+    buildSquare();
 
     nS = A.c.length;
-    sC = Int16Array.from(A.c); sR = Int16Array.from(A.r); sCh = Uint8Array.from(A.ch); sP = Uint16Array.from(A.p);
-    sB = Float32Array.from(A.b); sT0 = Float32Array.from(A.t0); sL = Uint8Array.from(A.l); sG = Uint8Array.from(A.g);
-    sY = Float32Array.from(A.y); sX = Int16Array.from(A.x); sF = Uint8Array.from(A.f);
-    nSolid = 0;
-    for (let i = 0; i < nS; i++) if (sCh[i] !== C_SP) nSolid++;
+    sCol = Int16Array.from(A.c); sRow = Int16Array.from(A.r); sCh = Uint8Array.from(A.k); sMat = Uint8Array.from(A.m);
+    sGrp = Uint8Array.from(A.g); sT0 = Float32Array.from(A.t0); sOn = Float32Array.from(A.on); sY = Float32Array.from(A.y);
+    sX = Int16Array.from(A.x); sSh = Float32Array.from(A.sh);
     A = null;
-
-    // A dense desert sky: stars only well above the Atlas ridge, plus a faint Milky Way band.
-    const r2 = mulberry32(11);
-    stars = []; milky = [];
-    const ns = Math.round(cols * hr * 0.022);
-    for (let i = 0; i < ns; i++) {
-      const c = (r2() * cols) | 0, r = (r2() * hr) | 0;
-      if (r >= ridge[clamp(c, 0, cols - 1)] - 2) continue;
-      if (Math.hypot((c + 0.5) * cw - moonX, (r + 0.5) * ch - moonY) < moonR * 1.7) continue;
-      stars.push({ c, r, g: STAR_G[(r2() * STAR_G.length) | 0], ph: r2() * 6.283, sp: 0.5 + r2() * 1.8, b: 0.28 + 0.5 * r2() });
-    }
-    // Milky Way: a soft diagonal band from lower left to upper right.
-    for (let r = 0; r < hr; r++) for (let c = 0; c < cols; c++) {
-      if (r >= ridge[c] - 3) continue;
-      const u = c / cols, v = r / hr;
-      const d = Math.abs(v - (0.95 - 0.9 * u)) / 0.12;
-      if (d > 1) continue;
-      const h = hash2(c * 7 + 3, r * 11 + 5);
-      if (h > 0.2 * (1 - d) + 0.02) continue;
-      if (Math.hypot((c + 0.5) * cw - moonX, (r + 0.5) * ch - moonY) < moonR * 1.7) continue;
-      milky.push({ c, r, b: 0.2 + 0.22 * (1 - d) * hash2(c, r), g: h < 0.03 ? C_COLON : C_DOT });
-    }
+    buildPools();
   }
 
-  // Crescent moon at moderate brightness (bloom stays gentle).
-  function buildMoon() {
-    const c0 = Math.floor((moonX - moonR) / cw) - 1, c1 = Math.ceil((moonX + moonR) / cw) + 1;
-    const r0 = Math.floor((moonY - moonR) / ch) - 1, r1 = Math.ceil((moonY + moonR) / ch) + 1;
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
-      const dx = (c + 0.5) * cw - moonX, dy = (r + 0.5) * ch - moonY, d = Math.hypot(dx, dy);
-      if (d > moonR) continue;
-      const q = d / moonR;
-      const shadow = Math.hypot(dx - moonR * 0.5, dy + moonR * 0.22) < moonR * 0.88;
-      const t0 = T.MOON + q * 0.8 + hash2(c, r) * 0.15;
-      if (shadow) add(0, c, r, (c + r) % 2 ? C_DOT : C_SP, P_MOON_D, 0.16, t0, G_STATIC);
-      else add(0, c, r, q > 0.84 ? C_o : C_AT, P_MOON, 0.5 + 0.12 * (1 - q), t0, G_STATIC);
-    }
-  }
-
-  // High Atlas: a faint ridge line across the horizon with snow on the high peaks.
+  // High Atlas: a distant, solid range under a smooth noise ridge. The crest is drawn along its true slope
+  // (/ \ _ .), snow covers the upper slopes with a ragged lower edge, the rock below is dark and softly shaded,
+  // faces turned to the moon (right) are a little lighter, and the base fades into the city haze.
   function buildAtlas() {
     ridge = new Int16Array(cols + 2);
-    const hpx = new Float32Array(cols + 2);
-    for (let c = 0; c < cols + 2; c++) {
-      const x = c * cw / Math.max(ch, 1);
-      const n = 0.46 * vnoise(x * 0.075, 1.3) + 0.3 * vnoise(x * 0.21, 7.7) + 0.24 * vnoise(x * 0.62, 3.1);
-      hpx[c] = yH * (0.19 + 0.3 * Math.pow(n, 1.4));
-      ridge[c] = hr - 1 - Math.round(hpx[c] / ch);
+    const hpx = new Float32Array(cols + 3);
+    for (let c = 0; c < cols + 3; c++) {
+      const x = (c - 1) * cw / Math.max(ch, 1);
+      const rdg = v => 1 - Math.abs(2 * v - 1);
+      const nz = 0.5 * rdg(vnoise(x * 0.05, 1.3)) + 0.32 * rdg(vnoise(x * 0.12, 7.7)) + 0.18 * vnoise(x * 0.26, 3.1);
+      hpx[c] = yH * ((port ? 0.24 : 0.22) + 0.44 * Math.pow(nz, 1.7));
     }
-    const hiTh = yH * 0.29;
+    const hp = c => hpx[clamp(c + 1, 0, cols + 2)];
+    for (let c = 0; c < cols + 2; c++) ridge[c] = hr - 1 - Math.floor(hp(c) / ch);
+    const snowLine = yH * 0.33;
     for (let c = 0; c < cols; c++) {
-      const r = ridge[c], rl = ridge[Math.max(0, c - 1)], rn = ridge[c + 1];
+      const top = hr - 1 - hp(c) / ch;                      // fractional crest row
+      const r0 = Math.floor(top);
+      const sl = (hp(c + 1) - hp(c - 1)) / (2 * ch);        // rows climbed per column (+ rises to the right)
+      const run = Math.max(1, Math.round(Math.abs(sl)));    // steep slopes: the edge runs down several rows
+      const face = sl < -0.08 ? 1 : sl > 0.08 ? -1 : 0;     // 1: falls to the right, toward the moon
       const t0 = T.ATLAS + (c / cols) * 1.2 + hash2(c, 7) * 0.2;
-      const high = hpx[c] > hiTh;
-      const p = high ? P_SNOW : P_ATLAS, b = high ? 0.5 : 0.42;
-      const s = rn - rl;
-      const chr = s < 0 ? C_SL : s > 0 ? C_BS : (r <= rl && r <= rn ? (r < rl || r < rn ? C_CARET : C_DASH) : C_US);
-      add(0, c, r, chr, p, b, t0, G_STATIC);
-      // keep steep slopes continuous
-      if (rn - r > 1) for (let k = r + 1; k < rn; k++) add(0, c, k, C_BS, p, b * 0.9, t0, G_STATIC);
-      if (r - rn > 1) for (let k = rn + 1; k < r; k++) add(0, c + 1, k, C_SL, p, b * 0.9, t0, G_STATIC);
-      // snow fields just under the high crest
-      if (high) {
-        const depth = Math.min(2, Math.round((hpx[c] - hiTh) / ch * 0.8) + 1);
-        for (let k = 1; k <= depth; k++) {
-          const h = hash2(c * 5, r + k);
-          if (h < 0.6 - k * 0.1) add(0, c, r + k, h < 0.18 ? C_COLON : C_DOT, P_SNOW, 0.38 - k * 0.04, t0 + 0.1 * k, G_STATIC);
+      const depth = Math.max(1, hr - r0);
+      const peak = hp(c) >= hp(c - 1) && hp(c) >= hp(c + 1);
+      for (let r = r0; r < hr; r++) {
+        const j = r - r0, ypx = (hr - 1 - r) * ch;
+        const snow = (ypx - snowLine) / ch + (vnoise(c * 0.35, r * 0.5) - 0.5) * 3.2 + (vnoise(c * 0.9, 3.3) - 0.5) * 2 > 0;
+        const fall = 1 - 0.6 * Math.min(1, j / depth * 1.2);
+        const tex = vnoise(c * 0.5 + j * 0.35 * face, j * 0.22 + c * 0.05);
+        let k, m, sh;
+        if (j < run) {
+          const fr = top - r0;
+          k = peak && j === 0 ? '^' : Math.abs(sl) < 0.12 ? (fr < 0.5 ? '_' : '.') : sl > 0 ? '/' : '\\';
+          if (k === '_' && j === 0) { /* a flat crest sits on the cell below the line */ }
+          m = snow ? M_SNOW : M_RIDGE; sh = snow ? 0.9 : 0.8;
+        } else if (snow) {
+          m = M_SNOW; k = tex > 0.6 ? ':' : tex < 0.3 ? '.' : (face > 0 ? ':' : '.');
+          sh = (face > 0 ? 0.85 : 0.62) * (0.85 + 0.25 * tex) * fall;
+        } else {
+          m = face > 0 ? M_ATL_L : M_ATL; k = tex > 0.62 ? ':' : '.';
+          sh = (0.75 + 0.35 * tex) * fall;
         }
+        add(c, r, k, m, 0, t0 + j * 0.02, 0, 0, 0, sh);
       }
     }
   }
 
-  // Medina: calm flat-roofed pink-ochre blocks (roof line, walls, a few lit windows, nothing else).
-  function buildMedina() {
+  // A small square minaret (filled) for the far skyline: shaft, sebka panel, tile band, merlons, lantern, finial.
+  function farMinaret(cx, hpx, g, t0) {
+    const e = Math.max(2, Math.round(hpx / 5.2 / cw / 2));
+    const nB = Math.max(8, Math.round(hpx * 0.78 / ch)), base = hr - 1;
+    for (let k = 0; k < nB; k++) for (let d = -e; d <= e; d++) {
+      const ad = Math.abs(d), tt = t0 + k * 0.04;
+      let ch_ = ':', m = M_FMIN, sh = 1 - 0.25 * (ad / e) * (ad / e);
+      if (k === nB - 1) { if ((d + e) % 2) continue; ch_ = 'n'; m = M_FMINE; }
+      else if (k === nB - 2) { ch_ = '='; m = M_FMINE; }
+      else if (k === nB - 3) { ch_ = '='; m = M_FTILE; }
+      else if (ad === e) { ch_ = '|'; m = M_FMINE; sh = 0.8; }
+      else if (k > nB * 0.55 && k < nB - 4) { ch_ = (d + k) & 1 ? '/' : '\\'; m = M_FMINE; sh = 0.75; }
+      else if (k > nB * 0.3 && k < nB * 0.5 && d === 0) { ch_ = k === Math.floor(nB * 0.48) ? 'n' : '|'; m = M_FWIN; }
+      add(cx + d, base - k, ch_, m, g, tt, ch_ === '|' && m === M_FWIN ? T.LIGHTS - 0.8 : T.LIGHTS - 0.8, k / nB, 0, sh);
+    }
+    const eL = Math.max(1, e - 1), nL = Math.max(2, Math.round(nB * 0.16));
+    for (let kk = 0; kk < nL; kk++) for (let d = -eL; d <= eL; d++) {
+      const k = nB + kk;
+      const top = kk === nL - 1;
+      if (top && (d + eL) % 2) continue;
+      add(cx + d, base - k, top ? 'n' : Math.abs(d) === eL ? '|' : d === 0 ? 'n' : ':', d === 0 && !top ? M_FWIN : M_FMINE, g, t0 + k * 0.04, T.LIGHTS - 0.6, 1);
+    }
+    add(cx, base - nB - nL, '^', M_FMINE, g, t0 + 1);
+    add(cx, base - nB - nL - 1, 'o', M_FIN, g, t0 + 1, 0, 1);
+    add(cx, base - nB - nL - 2, '|', M_FMINE, g, t0 + 1);
+  }
+
+  // Far medina: flat roofs, parapets, a few small domes and two distant minarets, warm windows.
+  function buildFarMedina() {
     const r = mulberry32(2025);
-    let c = -2;
-    while (c < cols) {
-      const w = 7 + ((r() * 8) | 0);
-      const mid = c + w / 2;
-      const hRows = 3 + ((r() * Math.max(2, wallH - 1)) | 0);
-      const top = hr - 1 - hRows;
-      const c1 = c + w - 1;
-      const xf = clamp(mid / cols, 0, 1);
-      // one or two lit windows per house, placed on a tidy grid
-      const nw = 1 + (r() < 0.45 ? 1 : 0);
-      const wins = [];
-      for (let k = 0; k < nw; k++) wins.push([c + 2 + ((r() * Math.max(1, w - 4)) | 0), top + 2 + ((r() * Math.max(1, hRows - 3)) | 0)]);
-      for (let x = c; x <= c1; x++) {
-        for (let y = top; y < hr; y++) {
-          const t0 = T.MEDINA + xf * 1.2 + (hr - y) * 0.05 + hash2(x, y) * 0.1;
-          if (y === top) { add(1, x, y, C_US, P_MED_E, 0.46, t0, G_STATIC); continue; }
-          if (x === c || x === c1) { add(1, x, y, C_BAR, P_MED, 0.32, t0, G_STATIC); continue; }
-          const win = wins.some(([wx, wy]) => wx === x && wy === y);
-          if (win) add(1, x, y, C_EQ, P_WIN[(hash2(x, y) * 3) | 0], 0.7, t0, G_WIN, 0.3 + hash2(y, x * 3) * 3, 1);
-          else add(1, x, y, C_SP, 0, 0, t0, G_STATIC);
+    let c = -3;
+    while (c < cols + 3) {
+      const w = 5 + ((r() * 8) | 0);
+      const h = wallH + 2 + ((r() * Math.max(3, wallH)) | 0);
+      const top = hr - 1 - h, tone = 0.82 + 0.3 * r();
+      const xf = clamp((c + w / 2) / cols, 0, 1);
+      const cren = r() < 0.35;
+      for (let x = c; x < c + w; x++) for (let y = top; y < hr; y++) {
+        const t0 = T.MEDINA + xf * 1.1 + (hr - y) * 0.03 + hash2(x, y) * 0.1;
+        if (y === top) {
+          if (cren && (x - c) % 2) continue;
+          add(x, y, cren ? 'n' : '_', M_FROOF, 1, t0, 0, 0, 0, tone);
+          continue;
         }
+        const lx = x - c, ly = y - top;
+        if (lx % 3 === 1 && ly % 3 === 2 && x > c && x < c + w - 1 && r() < 0.6) {
+          add(x, y, r() < 0.5 ? 'n' : '=', M_FWIN, 1, t0, r() < 0.7 ? T.LIGHTS - 1.4 + r() * 2.6 : 1e9);
+          continue;
+        }
+        add(x, y, x === c ? '|' : hash2(x, y) < 0.55 ? ':' : '.', M_FMED, 1, t0, 0, 0, 0, tone * (x === c ? 0.75 : 1));
+      }
+      if (w >= 8 && r() < 0.28) {   // a small white dome on a zaouia
+        const dc = c + (w >> 1), dr = Math.max(2, Math.round((w * 0.35) * cw / ch));
+        for (let j = 0; j < dr; j++) {
+          const hw = Math.round((w * 0.35) * Math.sqrt(1 - Math.pow((j + 0.5) / dr, 2)));
+          for (let x = dc - hw; x <= dc + hw; x++) add(x, top - 1 - j, x === dc - hw ? '(' : x === dc + hw ? ')' : ':', M_DOME, 1, T.MEDINA + xf * 1.1 + 0.3, 0, 0, 0, 0.8 + 0.2 * (x - dc + hw) / (2 * hw + 1));
+        }
+        add(dc, top - 1 - dr, '^', M_DOME, 1, T.MEDINA + xf * 1.1 + 0.3);
+      }
+      c += w;
+    }
+    // Distant minarets: one beyond Bab Agnaou (the Kasbah mosque), one far to the left.
+    const mk = port ? [[0.08, 0.17]] : [[0.07, 0.2], [0.5, 0.16]];
+    mk.forEach(([xf, hf], i) => farMinaret(Math.round(cols * xf), H * hf, 1, T.MEDINA + 0.4 + i * 0.3));
+    const kx = gc + Math.round(cols * (port ? 0.2 : 0.14));
+    if (kx < cols - 3) farMinaret(kx, H * (port ? 0.22 : 0.25), 1, T.MEDINA + 0.9);
+  }
+
+  // Near medina: pink-ochre houses with parapets (some crenellated) and arched lit windows.
+  function buildNearMedina() {
+    const r = mulberry32(4242);
+    const tones = [M_MED, M_MED2, M_MED3];
+    let c = -2;
+    while (c < cols + 2) {
+      const w = 6 + ((r() * 9) | 0);
+      const h = wallH - 1 + ((r() * 6) | 0);
+      const top = hr - 1 - h, m = tones[(r() * 3) | 0], tone = 0.85 + 0.25 * r();
+      const xf = clamp((c + w / 2) / cols, 0, 1);
+      const cren = r() < 0.4;
+      for (let x = c; x < c + w; x++) for (let y = top; y < hr; y++) {
+        const t0 = T.MEDINA + 0.5 + xf * 1.1 + (hr - y) * 0.03 + hash2(x, y) * 0.1;
+        const lx = x - c, ly = y - top;
+        if (y === top) {
+          if (cren && lx % 3 === 2) continue;
+          add(x, y, cren ? '#' : '=', M_MROOF, 2, t0, 0, 0, 0, tone);
+          continue;
+        }
+        if (lx % 4 === 2 && ly % 3 === 2 && x < c + w - 1) {
+          const on = r() < 0.75 ? T.LIGHTS - 1.2 + r() * 2.8 : 1e9;
+          add(x, y, 'n', r() < 0.3 ? M_WIND : M_WIN, 2, t0, on);
+          continue;
+        }
+        add(x, y, x === c ? '|' : ':', m, 2, t0, 0, 0, 0, tone * (x === c ? 0.7 : 1) * (0.92 + 0.12 * hash2(x * 3, y)));
       }
       c += w;
     }
   }
 
-  // Koutoubia minaret: a square tower (width:height about 1:5.3) with a different arch panel on every level,
-  // a turquoise tile band, merlons, a smaller lantern tower with a ribbed dome and three brass globes.
+  // Koutoubia minaret: a filled sandstone shaft (width:height about 1:4.9) with a different lit panel on each
+  // level, a turquoise tile band, merlons, the lantern tower with its own window and tiles, a ribbed dome and
+  // three brass globes on a rod. About half the screen height from the ground line to the tip.
   function buildKout() {
-    const hB = yH * (port ? 0.62 : 0.64);
-    eK = Math.max(4, Math.round((hB / 5.3 / cw - 1) / 2));
-    nKB = Math.max(18, Math.round((2 * eK + 1) * cw * 5.3 / ch));   // square tower, width:height = 1:5.3
-    const e = eK, nB = nKB, base = hr - 1;
-    eL = eK >= 7 ? 3 : 2;
-    const nTile = nB >= 34 ? 2 : 1;
-    const kT0 = nB - 2 - nTile;
-    const P1 = [Math.round(0.16 * nB), 3];
-    const P2 = [Math.round(0.33 * nB), Math.max(5, Math.round(0.16 * nB))];
-    const P3 = [Math.round(0.555 * nB), Math.max(4, Math.round(0.12 * nB))];
-    const P4 = [Math.round(0.71 * nB), 0]; P4[1] = Math.max(3, kT0 - 1 - P4[0]);
-    const tk = k => T.KOUT + (k / (nB + 10)) * T.KOUT_DUR;
-    const A1 = (k, d, chr, p, b, f) => {
-      const yM = k / nB;
-      add(1, kcK + d, base - k, chr, p, b * (1.08 - 0.26 * yM), tk(k) + hash2(d + 40, k) * 0.08, G_KOUT, yM, 0, f);
+    const Ht = H * (port ? 0.52 : 0.56);
+    const nB = Math.max(18, Math.round(Ht * 0.66 / ch));
+    eK = Math.max(4, Math.round((nB * ch / 4.6 / cw - 1) / 2));
+    eL = Math.max(2, Math.round(eK * 0.45));
+    const e = eK, base = hr - 1;
+    const nL = Math.max(4, Math.round(Ht * 0.14 / ch));
+    const nTot = nB + nL + 7;
+    const nTile = nB >= 30 ? 2 : 1, kT0 = nB - 2 - nTile;
+    const P1 = [Math.round(0.12 * nB), Math.max(3, Math.round(0.09 * nB))];
+    const P2 = [Math.round(0.27 * nB), Math.max(6, Math.round(0.2 * nB))];
+    const P3 = [Math.round(0.53 * nB), Math.max(4, Math.round(0.12 * nB))];
+    const P4 = [Math.round(0.7 * nB), 0]; P4[1] = Math.max(3, kT0 - 1 - P4[0]);
+    const tk = k => T.KOUT + (k / nTot) * T.KOUT_DUR;
+    const put1 = (k, d, k_, m, shd) => {
+      const ad = Math.abs(d);
+      const shade = (shd == null ? 1 : shd) * (1 - 0.2 * (ad / e) * (ad / e)) * (0.94 + 0.12 * hash2(d + 50, k));
+      add(kcK + d, base - k, k_, m, 2, tk(k) + hash2(d + 40, k) * 0.08, 0, Math.min(1, k / nTot), 0, shade);
     };
     const inP = (k, P) => k >= P[0] && k < P[0] + P[1];
+    const a = e - 1;                        // inner frame column of each panel
     for (let k = 0; k < nB; k++) {
       for (let d = -e; d <= e; d++) {
         const ad = Math.abs(d);
-        if (k === nB - 1) {   // merlons
-          if (ad <= eL) continue;   // the lantern rises here
-          if ((d + e) % 2 === 0) A1(k, d, C_n, 0, 0.85, F_EDGE); else A1(k, d, C_SP, 0, 0, 0);
+        if (k === nB - 1) {   // merlons; the lantern rises from the middle
+          if (ad <= eL) continue;
+          if ((d + e) % 2 === 0) put1(k, d, 'n', M_KE);
           continue;
         }
-        if (k === nB - 2) { A1(k, d, ad === e ? (d < 0 ? C_LB : C_RB) : C_EQ, 0, 0.75, F_EDGE); continue; }
-        if (ad === e) { A1(k, d, C_BAR, 0, 0.78, F_EDGE); continue; }
-        if (k >= kT0 && k < kT0 + nTile) { A1(k, d, (d + k) % 3 === 0 ? C_PLUS : C_EQ, P_TILE, 0.62, 0); continue; }
-        let chr = -1, b = 0.62;
-        if (inP(k, P1)) {           // level 1: a pair of small arched windows
+        if (k === nB - 2) { put1(k, d, ad === e ? (d < 0 ? '[' : ']') : '=', M_KE); continue; }
+        if (ad === e) { put1(k, d, '|', M_KE, 0.9); continue; }
+        if (k >= kT0 && k < kT0 + nTile) { put1(k, d, (d + k) % 3 === 0 ? '+' : '=', M_TILE); continue; }
+        let k_ = null, m = M_K;
+        if (inP(k, P1)) {               // level 1: a pair of small arched windows
           const j = P1[0] + P1[1] - 1 - k, wc = Math.ceil(e / 2), dd = Math.abs(ad - wc);
-          if (dd <= 1) chr = j === 0 ? (dd === 0 ? C_CARET : C_DOT) : dd === 1 ? C_BAR : j === 2 ? C_US : C_SP;
-        } else if (inP(k, P2)) {    // level 2: framed horseshoe arch over twin openings
-          const j = P2[0] + P2[1] - 1 - k, a = e - 1, last = P2[1] - 1;
-          if (ad === a) chr = j === 0 ? C_US : C_BAR;
-          else if (j === 0) chr = C_US;
-          else if (j === 1) chr = ad <= a - 3 ? C_DASH : ad === a - 2 ? C_DOT : C_SP;
-          else if (j === 2) chr = ad === a - 1 ? (d < 0 ? C_SL : C_BS) : ad < a - 1 ? C_SP : C_SP;
-          else if (j === 3) chr = ad === a - 1 ? (d < 0 ? C_LP : C_RP) : ad < a - 1 ? (d === 0 ? C_COLON : C_SP) : C_SP;
-          else if (j === 4) chr = ad === a - 2 ? (d < 0 ? C_RP : C_LP) : ad < a - 2 ? (d === 0 ? C_COLON : C_SP) : C_SP;
-          else chr = ad === a - 2 ? C_BAR : ad < a - 2 ? (j === last ? C_US : d === 0 ? C_COLON : C_SP) : (j === last ? C_US : C_SP);
-          if (ad === a - 1 && j >= 5) chr = j === last ? C_US : C_SP;
-        } else if (inP(k, P3)) {    // level 3: a polylobed (multifoil) arch
-          const j = P3[0] + P3[1] - 1 - k, a = e - 1, last = P3[1] - 1;
-          if (j === 0) chr = ad === a ? C_DOT : C_TILDE;
-          else if (j === 1) chr = ad === a ? (d < 0 ? C_LP : C_RP) : (ad % 2 === 1 ? C_v : C_SP);
-          else chr = ad === a ? C_BAR : (j === last ? C_US : d === 0 ? C_COLON : C_SP);
-        } else if (inP(k, P4)) {    // level 4: sebka, the interlaced lozenge net
+          if (dd === 0) { k_ = j === 0 ? 'n' : j === P1[1] - 1 ? '_' : ':'; m = j === 0 ? M_KPAN : j === P1[1] - 1 ? M_KE : M_KWIN; }
+          else if (dd === 1) { k_ = j === 0 ? '.' : '|'; m = M_KPAN; }
+        } else if (inP(k, P2)) {        // level 2: a framed horseshoe arch over twin openings
+          const j = P2[0] + P2[1] - 1 - k, last = P2[1] - 1;
+          const ra = a - 1, jc = 1 + Math.round(ra * cw / ch);
+          if (ad === a) { k_ = j === 0 ? '_' : d < 0 ? '[' : ']'; m = M_KE; }
+          else if (j === 0) { k_ = '_'; m = M_KE; }
+          else if (j === last) { k_ = '_'; m = M_KE; }
+          else {
+            const dx = d * cw, dy = (j - jc) * ch;
+            const dist = j <= jc ? Math.hypot(dx, dy) - ra * cw : Math.abs(dx) - ra * cw * 0.86;
+            if (Math.abs(dist) < cw * 0.75) {
+              const ax = Math.abs(dx), ay = Math.abs(dy);
+              k_ = j > jc ? '|' : ay < 0.5 * ax ? (d < 0 ? '(' : ')') : ax < 0.6 * ay ? '_' : (d < 0 ? '/' : '\\');
+              if (j <= jc && ax < 0.6 * ay) k_ = '-';
+              m = M_KPAN;
+            } else if (dist < 0) { k_ = d === 0 ? '|' : ':'; m = d === 0 ? M_KE : M_KWIN; }
+            else { k_ = '*'; m = M_KD; }
+          }
+        } else if (inP(k, P3)) {        // level 3: a polylobed (multifoil) arch
+          const j = P3[0] + P3[1] - 1 - k, last = P3[1] - 1;
+          if (ad === a) { k_ = '|'; m = M_KE; }
+          else if (j === 0) { k_ = ad % 2 ? 'n' : '_'; m = M_KPAN; }
+          else if (j === 1) { k_ = ad % 2 ? 'u' : 'v'; m = M_KPAN; }
+          else if (j === last) { k_ = '_'; m = M_KE; }
+          else { k_ = d === 0 ? '|' : ':'; m = d === 0 ? M_KPAN : M_KWIN; }
+        } else if (inP(k, P4)) {        // level 4: sebka, the interlaced lozenge net
           const j = P4[0] + P4[1] - 1 - k;
-          if (j === 0) chr = C_US;
-          else if (ad === e - 1) chr = d < 0 ? C_LB : C_RB;
-          else { chr = ((d + k) & 1) ? C_SL : C_BS; b = 0.55; }
-        } else if (k < P1[0] && k >= 2 && k <= 3 && d === 0) chr = C_COLON;   // slit windows low on the shaft
-        if (chr < 0) chr = (k % 3 === 0 && ad < e) ? C_US : C_SP;   // plain stone with faint courses
-        A1(k, d, chr, 0, chr === C_US && !inP(k, P2) && !inP(k, P3) && !inP(k, P4) && !inP(k, P1) ? 0.3 : b, 0);
+          if (j === 0 || j === P4[1] - 1) { k_ = '_'; m = M_KE; }
+          else if (ad === a) { k_ = d < 0 ? '[' : ']'; m = M_KE; }
+          else if (((d + k) & 3) === 0) { k_ = '/'; m = M_KPAN; }
+          else if (((d - k) & 3) === 0) { k_ = '\\'; m = M_KPAN; }
+          else { k_ = ':'; m = M_KD; }
+        } else if (k >= 2 && k < P1[0] - 1 && d === 0 && k % 2 === 0) { k_ = ':'; m = M_KWIN; }   // slit windows
+        if (k_ === null) { k_ = k % 3 === 0 ? '=' : '#'; m = M_K; }
+        put1(k, d, k_, m);
       }
     }
-    // Lantern tower, ribbed dome and finial.
-    const nL = Math.max(4, Math.round(nB * 0.15));
+    // Lantern tower.
     for (let kk = 0; kk < nL; kk++) {
       const k = nB - 1 + kk;
       for (let d = -eL; d <= eL; d++) {
         const ad = Math.abs(d);
-        let chr, p = 0, b = 0.72, f = 0;
-        if (kk === nL - 1) { if ((d + eL) % 2) { A1(k, d, C_SP, 0, 0, 0); continue; } chr = C_n; f = F_EDGE; b = 0.85; }
-        else if (kk === nL - 2) { chr = ad === eL ? (d < 0 ? C_LB : C_RB) : C_EQ; f = F_EDGE; }
-        else if (kk === nL - 3 && nL >= 5) { chr = ad === eL ? C_BAR : C_EQ; p = ad === eL ? 0 : P_TILE; b = ad === eL ? 0.78 : 0.62; f = ad === eL ? F_EDGE : 0; }
-        else if (ad === eL) { chr = C_BAR; f = F_EDGE; b = 0.8; }
-        else chr = d === 0 ? (kk % 2 === 1 ? C_n : C_COLON) : (kk === 0 ? C_US : C_SP);
-        A1(k, d, chr, p, b, f);
+        if (kk === nL - 1) { if ((d + eL) % 2) continue; put1(k, d, 'n', M_KE); continue; }
+        if (kk === nL - 2) { put1(k, d, ad === eL ? (d < 0 ? '[' : ']') : '=', M_KE); continue; }
+        if (kk === nL - 3 && nL >= 5) { put1(k, d, ad === eL ? '|' : '=', ad === eL ? M_KE : M_TILE); continue; }
+        if (ad === eL) { put1(k, d, '|', M_KE, 0.9); continue; }
+        if (ad <= Math.max(0, eL - 2) || (eL === 2 && ad === 0)) {
+          if (kk === nL - 4 || (nL < 5 && kk === nL - 3)) { put1(k, d, 'n', M_KPAN); continue; }
+          if (kk >= 1) { put1(k, d, ':', M_KWIN); continue; }
+        }
+        put1(k, d, kk === 0 ? '=' : '#', M_K);
       }
     }
     let k = nB - 1 + nL;
     const tF = T.KOUT + T.KOUT_DUR * 0.92;
-    const fin = (row, d, chr, p, b, g, f) => add(1, kcK + d, row, chr, p, b, tF + hash2(d, row) * 0.05, g, 1, 0, f);
+    const fin = (row, d, k_, m) => add(kcK + d, row, k_, m, 2, tF + hash2(d, row) * 0.05, 0, 1, 0, 1);
     // ribbed dome
     for (let d = -eL + 1; d <= eL - 1; d++) {
       const ad = Math.abs(d);
-      fin(base - k, d, ad === eL - 1 ? (d < 0 ? C_LP : C_RP) : (d === 0 ? C_BAR : C_COLON), P_K_E, 0.78, G_KOUT, F_EDGE);
+      fin(base - k, d, ad === eL - 1 && eL > 1 ? (d < 0 ? '(' : ')') : (d === 0 ? '|' : ':'), M_KE);
     }
     k++;
-    fin(base - k, 0, C_CARET, P_K_E, 0.8, G_KOUT, F_EDGE);
-    if (eL >= 3) { fin(base - k, -1, C_DOT, P_K_E, 0.6, G_KOUT, 0); fin(base - k, 1, C_DOT, P_K_E, 0.6, G_KOUT, 0); }
+    fin(base - k, 0, '^', M_KE);
     k++;
-    // three brass globes of decreasing size, then the tip
+    // the jamur: three brass globes of decreasing size on a rod, then the tip
     globeRows = [];
-    fin(base - k, -1, C_LP, P_BRASS, 0.78, G_FIN, F_HALO); fin(base - k, 0, C_AT, P_BRASS, 0.85, G_FIN, F_HALO);
-    fin(base - k, 1, C_RP, P_BRASS, 0.78, G_FIN, F_HALO); globeRows.push(base - k); k++;
-    fin(base - k, 0, C_O, P_BRASS, 0.85, G_FIN, F_HALO); globeRows.push(base - k); k++;
-    fin(base - k, 0, C_o, P_BRASS, 0.85, G_FIN, F_HALO); globeRows.push(base - k); k++;
-    fin(base - k, 0, C_BAR, P_BRASS, 0.6, G_FIN, 0);
+    fin(base - k, 0, '|', M_FIN); k++;
+    fin(base - k, -1, '(', M_FIN); fin(base - k, 0, '@', M_FIN); fin(base - k, 1, ')', M_FIN); globeRows.push(base - k); k++;
+    fin(base - k, 0, 'O', M_FIN); globeRows.push(base - k); k++;
+    fin(base - k, 0, 'o', M_FIN); globeRows.push(base - k); k++;
+    fin(base - k, 0, '|', M_FIN);
     topK = base - k;
   }
 
-  // The prayer hall beside the minaret: low walls with arched windows under rows of green-tiled pitched roofs.
+  // The prayer hall beside the minaret: ochre walls with lit arched windows under rows of green-tiled roofs.
   function buildMosque() {
-    const c1 = kcK - eK - 1, c0 = Math.max(0, c1 - Math.round(cols * (port ? 0.15 : 0.13)));
-    const top = hr - 1 - Math.max(3, Math.round(wallH * 0.7));
-    for (let x = c0; x <= c1; x++) for (let y = top - 1; y < hr; y++) {
-      const t0 = T.KOUT + 0.2 + (x - c0) / Math.max(1, c1 - c0) * 0.8 + hash2(x, y) * 0.1;
-      if (y === top - 1) { add(1, x, y, (x - c0) % 2 ? C_BS : C_SL, P_ROOF, 0.5, t0, G_STATIC); continue; }
-      if (y === top) { add(1, x, y, C_EQ, P_ROOF, 0.4, t0, G_STATIC); continue; }
-      if (x === c0) { add(1, x, y, C_BAR, P_MED_E, 0.4, t0, G_STATIC); continue; }
-      if ((x - c0) % 3 === 1 && y === top + 1) add(1, x, y, C_n, P_WIN[0], 0.62, t0, G_WIN, 0.5 + hash2(x, 2) * 2, 1);
-      else if ((x - c0) % 3 === 1 && y === top + 2 && y < hr - 1) add(1, x, y, C_BAR, P_WIN[1], 0.5, t0, G_WIN, 0.5 + hash2(x, 2) * 2, 1);
-      else add(1, x, y, y === hr - 1 ? C_US : C_SP, P_MED, 0.3, t0, G_STATIC);
+    const c1 = kcK - eK - 1, c0 = Math.max(-2, c1 - Math.round(cols * (port ? 0.18 : 0.13)));
+    mosC0 = c0;
+    const top = hr - 1 - Math.max(3, Math.round(wallH * 0.85));
+    for (let x = c0; x <= c1; x++) {
+      const lx = x - c0, t0 = T.KOUT + 0.2 + lx / Math.max(1, c1 - c0) * 0.8;
+      const m4 = lx % 6;
+      // gabled green-tile roofs
+      if (m4 >= 1 && m4 <= 4) add(x, top - 2, m4 === 1 ? '/' : m4 === 4 ? '\\' : '_', M_GRNR, 2, t0, 0, 0.9, 0, 0.9);
+      add(x, top - 1, m4 === 0 ? '/' : m4 === 5 ? '\\' : '=', m4 === 0 || m4 === 5 ? M_GRNRD : M_GRNR, 2, t0, 0, 0.8);
+      add(x, top, '=', M_GRNRD, 2, t0, 0, 0.7);
+      for (let y = top + 1; y < hr; y++) {
+        const ly = y - top;
+        if (lx % 3 === 1 && ly === 1) add(x, y, 'n', M_WIN, 2, t0, T.LIGHTS - 0.6 + hash2(x, 3) * 1.2);
+        else if (lx % 3 === 1 && ly === 2 && y < hr - 1) add(x, y, '|', M_WIND, 2, t0, T.LIGHTS - 0.6 + hash2(x, 3) * 1.2);
+        else add(x, y, x === c0 ? '|' : ':', M_HALL, 2, t0, 0, (hr - y) / 10, 0, x === c0 ? 0.7 : 0.85 + 0.1 * hash2(x, y));
+      }
     }
   }
 
-  // Date palms: a clean template crown of drooping fronds on a slender trunk.
-  const PALM_S = ['  _\\ | /_  ', ' / _\\|/_ \\ ', "' /  |  \\ '"];
-  const PALM_B = ['   __\\ | /__   ', '  /  _\\|/_  \\  ', ' /  /  |  \\  \\ ', "'  '   |   '  '"];
-  function palm(L, cx, base, hRows, lean, t0) {
-    const tpl = hRows * ch > 150 ? PALM_B : PALM_S, half = (tpl[0].length - 1) >> 1;
-    const crownRows = tpl.length;
-    const nT = Math.max(3, hRows - crownRows + 1);
-    let px = 0, tx = 0;
+  // Date palms: dark filled silhouettes, a slightly curved trunk and a crown of drooping fronds.
+  function palm(g, cx, base, hRows, lean, t0) {
+    const nT = Math.max(3, Math.round(hRows * 0.7));
+    let tx = 0, px = 0;
     for (let k = 0; k < nT; k++) {
-      const s = k / nT, x = Math.round(lean * s * s * 1.5);
-      const dx = x - px; px = x; tx = x;
-      add(L, cx + x, base - k, dx > 0 ? C_SL : dx < 0 ? C_BS : C_BAR, P_TRUNK, 0.6, t0 + s * 0.5, G_PALM, s * 0.6, 0, 0);
+      const s = k / nT, x = Math.round(lean * s * s * 2.2);
+      add(cx + x, base - k, x !== px ? (lean > 0 ? '/' : '\\') : (k % 2 ? ')' : '('), M_TRUNK, g, t0 + s * 0.5, 0, s * 0.5, 0, 1);
+      px = x; tx = x;
     }
-    const top = base - nT - crownRows + 2, ccx = cx + tx, tc = t0 + 0.55;
-    tpl.forEach((row, j) => {
-      const first = row.search(/\S/), last = row.length - 1 - [...row].reverse().join('').search(/\S/);
-      [...row].forEach((q, i) => {
-        if (i < first || i > last) return;
-        const c = ccx + i - half, rr = top + j;
-        if (q === ' ') { add(L, c, rr, C_SP, 0, 0, tc, G_STATIC); return; }
-        add(L, c, rr, letter(q), j === 0 ? P_PALM_L : P_PALM, 0.66 - j * 0.05, tc + Math.abs(i - half) * 0.03, G_PALM, 1, 0, 0);
-      });
+    const ccx = cx + tx, ccy = base - nT;
+    const L = Math.max(4, Math.round(hRows * 0.5 * ch / cw));
+    const cells = new Map();
+    const set1 = (c, r, k, rim) => { const key = r * 4096 + (c + 2048); if (!cells.has(key)) cells.set(key, [c, r, k, rim]); };
+    const ANG = [180, 158, 136, 116, 98, 82, 64, 44, 22, 0, 200, -20];
+    ANG.forEach((deg, fi) => {
+      const a = deg * Math.PI / 180, Lf = L * (fi >= 10 ? 0.6 : 0.85 + 0.2 * hash2(cx, fi));
+      let pc = ccx, pr = ccy;
+      for (let s = 0; s <= 1.0001; s += 0.5 / Lf) {
+        const x = ccx + Math.cos(a) * Lf * s;
+        const y = ccy - Math.sin(a) * Lf * s * cw / ch * 1.2 + 0.55 * Lf * cw / ch * s * s;
+        const c = Math.round(x), r = Math.round(y);
+        const dx = x - pc, dy = (y - pr) * ch / cw;
+        pc = x; pr = y;
+        const k = Math.abs(dy) < 0.45 * Math.abs(dx) ? (s > 0.6 ? '-' : '_') : (dx > 0) === (dy > 0) ? '\\' : '/';
+        set1(c, r, s < 0.12 ? '#' : k, s > 0.5);
+        if (s > 0.25 && s < 0.9) set1(c, r + 1, (Math.round(s * 10) & 1) ? '\'' : ',', true);
+      }
     });
+    for (let d = -1; d <= 1; d++) { set1(ccx + d, ccy, '#', false); set1(ccx + d, ccy + 1, '#', false); }
+    for (const [c, r, k, rim] of cells.values()) add(c, r, k, rim ? M_PALMR : M_PALM, g, t0 + 0.55 + Math.abs(c - ccx) * 0.03, 0, 0.2, 0, 1);
   }
   function buildPalms(front) {
     const spots = port
-      ? (front ? [[0.95, 0.24, -1]] : [[0.07, 0.3, 1], [0.43, 0.24, -1]])
-      : (front ? [[0.03, 0.28, 1], [0.53, 0.22, 1], [0.97, 0.3, -1]] : [[0.09, 0.34, 1], [0.17, 0.26, -1], [0.4, 0.3, -1], [0.86, 0.3, 1]]);
+      ? (front ? [[0.96, 0.15, -1]] : [[0.04, 0.17, 1], [0.45, 0.13, -1]])
+      : (front ? [[0.025, 0.24, 1], [0.52, 0.2, 1], [0.985, 0.26, -1]] : [[0.1, 0.27, 1], [0.165, 0.2, -1], [0.41, 0.24, -1], [0.9, 0.24, 1]]);
     spots.forEach(([xf, hf, lean], i) => {
-      palm(front ? 2 : 1, Math.round(cols * xf), hr - 1, Math.max(6, Math.round(yH * hf / ch)), lean, T.PALMS + i * 0.25 + (front ? 0.6 : 0));
+      palm(front ? 3 : 2, Math.round(cols * xf), hr - 1, Math.max(6, Math.round(H * hf / ch)), lean, T.PALMS + i * 0.25 + (front ? 0.6 : 0));
     });
   }
 
-  // Pink-ochre pisé walls: pointed merlons, square bastions, scaffold holes in rows.
-  function buildWall() {
-    wallC0 = kcK + eK + 3;
+  // Pink-ochre pisé ramparts: square merlons, a parapet walk, rows of putlog holes, square bastions.
+  function buildWalls() {
     const top = wallTop;
-    const bastStep = Math.max(22, Math.round(cols * (port ? 0.26 : 0.16)));
-    const isBast = c => { const m = ((c - wallC0) % bastStep + bastStep) % bastStep; return m >= bastStep - 5 && Math.abs(c - gc) > ghw + 3; };
-    for (let c = wallC0; c < cols + 4; c++) {
-      if (Math.abs(c - gc) <= ghw) continue;
-      const bast = isBast(c);
-      const t0 = T.WALL + Math.abs(c - gc) / cols * 1.4 + hash2(c, 1) * 0.1;
-      const tt = bast ? top - 2 : top;
-      const dist = Math.abs(c - gc);
-      for (let r = tt; r < hr; r++) {
-        let chr, b = 0.32, f = 0;
-        const j = r - tt;
-        if (j === 0) { const m = (c - wallC0) % 3; chr = m === 0 ? C_SL : m === 1 ? C_BS : C_SP; b = 0.62; f = F_EDGE; }
-        else if (j === 1) { const m = (c - wallC0) % 3; chr = m === 2 ? C_US : C_BAR; b = 0.5; f = F_EDGE; }
-        else if (bast && (((c - wallC0) % bastStep + bastStep) % bastStep === bastStep - 5 || ((c - wallC0) % bastStep + bastStep) % bastStep === bastStep - 1)) { chr = C_BAR; b = 0.45; }
-        else if ((r - top) % 2 === 0) chr = C_US;
-        else if ((r - top) % 4 === 1 && c % 5 === 2) { chr = C_DOT; b = 0.36; }
-        else chr = C_SP;
-        add(2, c, r, chr, 0, b, t0 + (hr - r) * 0.03, G_WALL, 0, dist, f);
+    const bastStep = Math.max(22, Math.round(cols * (port ? 0.3 : 0.15)));
+    const segs = [[-2, mosC0 - 1], [kcK + eK + 2, cols + 2]];
+    for (const [a0, a1] of segs) {
+      for (let c = a0; c <= a1; c++) {
+        if (Math.abs(c - gc) <= ghwEst()) continue;
+        const m = ((c - a0) % bastStep + bastStep) % bastStep;
+        const bast = m >= bastStep - 6 && c < a1 - 2 && c > a0 + 2;
+        const bEdge = bast && (m === bastStep - 6 || m === bastStep - 1);
+        const tt = bast ? top - 2 : top;
+        const dist = Math.abs(c - gc);
+        const t0 = T.WALL + dist / cols * 1.4 + hash2(c, 1) * 0.1;
+        for (let r = tt; r < hr; r++) {
+          const j = r - tt;
+          let k, mm = M_WALL, sh = 1;
+          if (j === 0) { if (c % 3 === 2) continue; k = '#'; mm = M_WALLE; }
+          else if (j === 1) { k = '='; mm = M_WALLE; sh = 0.9; }
+          else if (bEdge) { k = '|'; mm = M_WALLD; }
+          else if ((r - top) % 3 === 1 && (c + (bast ? 1 : 0)) % 5 === 2) { k = '.'; mm = M_HOLE; }
+          else if ((r - top) % 3 === 0) { k = '='; sh = 0.82; }
+          else k = '#';
+          if (bast && !bEdge) sh *= 1.08;
+          sh *= 0.9 + 0.15 * vnoise(c * 0.3, r * 0.5);
+          add(c, r, k, mm, 3, t0 + (hr - r) * 0.03, 0, (hr - r) / (wallH + 2), dist, sh);
+        }
       }
     }
   }
+  function ghwEst() { return gateHalf(); }
+  function gateHalf() {
+    const hGpx = port ? Math.min(H * 0.19, W * 0.32) : H * 0.25;
+    let wG = Math.round(hGpx * 1.12 / cw); if (wG % 2 === 0) wG++;
+    return (wG - 1) >> 1;
+  }
 
-  // Bab Agnaou: a solid ochre stone block; one bright horseshoe outline (it bulges out below the
-  // springing line and narrows to the jambs) around a dark opening, two clean concentric bands,
-  // and a dim rectangular frame with an inscription band (drawn as pattern), joined to the walls.
+  // Bab Agnaou: a filled carved-stone facade. A horseshoe opening, a bright moulding, a band of alternating
+  // voussoirs, a beaded band and a thin outer moulding; floral spandrels inside the rectangular alfiz frame;
+  // an inscription band above; a cornice and pointed merlons; pilasters at the sides.
+  let gArchCx = 0, gArchCy = 0, gR = 0;
   function buildGate() {
-    let hG = Math.max(10, Math.round(yH * (port ? 0.27 : 0.36) / ch));
-    let wG = Math.round(hG * ch * (port ? 1.05 : 1.12) / cw); if (wG % 2 === 0) wG++;
-    ghw = (wG - 1) >> 1;
+    const hGpx = port ? Math.min(H * 0.19, W * 0.32) : H * 0.25;
+    ghw = gateHalf();
     const gx = (gc + 0.5) * cw, ground = hr * ch;
-    gBW = Math.max(ch * 1.8, cw * 3.4);                       // spacing between the outline and the band
-    gR = Math.max(3 * cw, ghw * cw - gBW - 6 * cw);
-    const openH = 1.6 * gR + 2.2 * ch;                        // full horseshoe plus short straight jambs
-    hG = Math.max(hG, Math.ceil((openH + gBW + cw) / ch) + 6);     // room for the frame and inscription above
-    gTop = hr - hG;
+    gR = (2 * ghw + 1) * cw * 0.19;
+    const b0 = Math.max(cw, ch) * 0.85, bw = Math.max(ch * 1.2, cw * 2.3);
+    const B1 = b0 + bw, B2 = B1 + bw * 0.8, B3 = B2 + Math.max(cw, ch * 0.6);
+    const openH = Math.max(gR * 1.75, hGpx * 0.58);
     gArchCx = gx; gArchCy = ground - openH + gR;
-    const SPRING = 0.6, spring = gArchCy + SPRING * gR, jambHW = gR * Math.sqrt(1 - SPRING * SPRING);
-    const Rb = gR + gBW;
-    const fx = Math.min(ghw - 2, Math.round(Rb / cw) + 2);      // frame half-width in cells
-    const fTop = Math.max(gTop + 3, Math.floor((gArchCy - Rb - cw) / ch) - 2);
-    // distance outside the opening (px) and the outward normal
+    const SPRING = 0.55, spring = gArchCy + SPRING * gR, jhw = gR * Math.sqrt(1 - SPRING * SPRING);
+    const fx = Math.min(ghw - 3, Math.ceil((gR + B3) / cw) + 1);
+    const fTop = Math.floor((gArchCy - gR - B3) / ch) - 1;
+    gTop = Math.min(hr - Math.round(hGpx / ch), fTop - 5);
+    const hG = hr - gTop;
+    const KUF = ['l_|T|_I|', '|_I_l|_|'];
     const geom = (x, y) => {
       const dx = x - gx, dy = y - gArchCy;
       if (y <= spring) { const L = Math.hypot(dx, dy) || 1; return [L - gR, dx / L, dy / L]; }
-      return [Math.abs(dx) - jambHW, Math.sign(dx) || 1, 0];
+      return [Math.abs(dx) - jhw, Math.sign(dx) || 1, 0];
     };
-    // Rasterise each contour (k = 0: the arch outline, 1-2: the bands) as a thin line of cells,
-    // one character per cell chosen from the local slope of the curve.
-    const line = new Map();
-    const slopeChr = (dx, dy) => {
-      const ax = Math.abs(dx / cw), ay = Math.abs(dy / ch);
-      if (ay < 0.45 * ax) return C_DASH;
-      if (ay > 2.2 * ax) return C_BAR;
-      return (dx > 0) === (dy > 0) ? C_BS : C_SL;
+    const slopeK = (nx, ny) => {   // glyph along a contour with outward normal (nx, ny)
+      const tx = -ny / cw, ty = nx / ch, ax = Math.abs(tx), ay = Math.abs(ty);
+      if (ay < 0.45 * ax) return '-';
+      if (ay > 2.2 * ax) return '|';
+      return (tx > 0) === (ty > 0) ? '\\' : '/';
     };
-    for (let k = 0; k <= 1; k++) {
-      const Rk = gR + cw * 0.6 + k * gBW;
-      const ys = SPRING * gR, aS = Math.acos(clamp(-ys / Rk, -1, 1));
-      const jx = Math.sqrt(Math.max(0, Rk * Rk - ys * ys));
-      const pts = [];
-      for (let y = ground - ch * 0.5; y > spring; y -= ch * 0.25) pts.push([gx - jx, y]);
-      const nA = Math.ceil(Rk * 2 * aS / Math.min(cw, ch) * 3);
-      for (let i = 0; i <= nA; i++) { const a = -aS + 2 * aS * i / nA; pts.push([gx + Rk * Math.sin(a), gArchCy - Rk * Math.cos(a)]); }
-      for (let y = spring; y < ground; y += ch * 0.25) pts.push([gx + jx, y]);
-      for (let i = 0; i < pts.length; i++) {
-        const [x, y] = pts[i], q = pts[Math.min(pts.length - 1, i + 1)], o = pts[Math.max(0, i - 1)];
-        const c = Math.floor(x / cw), r = Math.floor(y / ch), key = r * 4096 + c;
-        if (r <= gTop + 1 || line.has(key)) continue;
-        line.set(key, [slopeChr(q[0] - o[0], q[1] - o[1]), k]);
-      }
-    }
     for (let c = gc - ghw; c <= gc + ghw; c++) {
-      for (let r = gTop; r < hr; r++) {
+      for (let r = gTop - 1; r < hr; r++) {
         const x = (c + 0.5) * cw, y = (r + 0.5) * ch;
         const dc = c - gc, adc = Math.abs(dc);
-        const [dist, nx, ny] = geom(x, y);
         const t0 = T.GATE + (hr - r) / hG * T.GATE_DUR * 0.85 + hash2(c, r) * 0.1;
-        let chr = C_SP, b = 0.34, band = 9, f = 0, g = G_GATE;
-        const ln = line.get(r * 4096 + c);
-        if (r === gTop) { const m = (dc + ghw) % 3; chr = m === 0 ? C_SL : m === 1 ? C_BS : C_SP; b = 0.6; f = F_EDGE; }
-        else if (r === gTop + 1) { chr = adc === ghw ? (dc < 0 ? C_LB : C_RB) : C_EQ; b = 0.55; f = F_EDGE; }
-        else if (ln) { chr = ln[0]; band = ln[1]; b = band === 0 ? 0.95 : band === 1 ? 0.62 : 0.5; f = band === 0 ? F_EDGE : 0; }
-        else if (dist < 0) { g = G_PASS; chr = r === hr - 1 && (c & 1) ? C_DOT : C_SP; b = 0.14; }
-        else if (adc === ghw) { chr = C_BAR; b = 0.55; f = F_EDGE; }
-        else if (adc === fx && r >= fTop) { chr = C_BAR; b = 0.38; band = 3; }
-        else if (r === fTop && adc < fx) { chr = C_DASH; b = 0.38; band = 3; }
-        else if (r === fTop + 1 && adc < fx) { chr = (dc & 1) ? C_COLON : C_DOT; b = 0.3; band = 3; }   // inscription band
-        else { chr = C_HASH; b = 0.22; band = 4; }                      // solid dressed stone
-        add(2, c, r, chr, 0, b, t0, g, (hr - r) / hG, band, f);
+        const [dist, nx, ny] = geom(x, y);
+        let k, m = M_G, band = 9, sh = 1;
+        if (r === gTop - 1) { if ((dc + ghw) % 4 !== 1) continue; k = '^'; m = M_GE; band = 4; }
+        else if (r === gTop) { if ((dc + ghw) % 4 === 3) continue; k = '#'; m = M_GE; band = 4; sh = 0.85; }
+        else if (r === gTop + 1) { k = adc === ghw ? (dc < 0 ? '[' : ']') : '='; m = M_GE; band = 4; }
+        else if (adc === ghw) { k = '|'; m = M_GE; sh = 0.85; }
+        else if (adc === ghw - 1) { k = '#'; m = M_GD; }
+        else if (dist < 0) { k = r === hr - 1 ? '_' : ':'; m = M_PASS; band = -1; }
+        else if (dist < b0) { k = y > spring ? '|' : slopeK(nx, ny); m = M_GE; band = 0; }
+        else if (dist < B1) {
+          if (y > spring) k = (r & 1) ? '#' : '=';
+          else { const ang = Math.atan2(nx, -ny); k = ((Math.floor((ang + Math.PI) / (Math.PI / 13))) & 1) ? '#' : '='; }
+          m = M_GC; band = 1; sh = k === '#' ? 1 : 0.8;
+        } else if (dist < B2) { k = ((c + r) & 1) ? 'o' : '.'; m = M_G; band = 2; sh = 0.95; }
+        else if (dist < B3) { k = y > spring ? '|' : slopeK(nx, ny); m = M_GE; band = 2; sh = 0.8; }
+        else if (adc === fx && r >= fTop) { k = '|'; m = M_GE; band = 3; }
+        else if (r === fTop && adc < fx) { k = '='; m = M_GE; band = 3; }
+        else if (adc < fx && r > fTop) {   // floral spandrels
+          const lx = dc + 64, ly = r;
+          k = (lx % 4 === 0 && ly % 2 === 0) || (lx % 4 === 2 && ly % 2 === 1) ? '*' : ':';
+          m = k === '*' ? M_GC : M_GD; band = 3;
+        } else if ((r === gTop + 3 || r === gTop + 4) && adc < ghw - 1) {
+          k = KUF[r - gTop - 3][(dc + ghw + 80) % 8]; m = M_GINS; band = 3;
+        } else if (r === gTop + 2 || r === gTop + 5) { k = '-'; m = M_GE; band = 3; sh = 0.75; }
+        else { k = (r - gTop) % 3 === 0 ? '=' : '#'; sh = 0.78 + 0.25 * vnoise(c * 0.4, r * 0.6); }
+        add(c, r, k, m, 3, t0, 0, clamp((hr - r) / hG, 0, 1), band, sh);
       }
     }
   }
 
-  // Jemaa el-Fnaa food stalls: varied widths, heights and canopies (peaked tents or flat awnings with a
-  // scalloped valance), uneven gaps; bulbs, a grill with embers, tagines, a counter, diners in front.
-  function buildStalls() {
-    stalls = [];
-    const rs = mulberry32(port ? 41 : 17);
-    const n = port ? 4 : Math.max(5, Math.min(8, Math.round(cols / 30)));
-    const ws = [];
-    for (let i = 0; i < n; i++) ws.push(port ? 16 + ((rs() * 5) | 0) : 15 + ((rs() * 11) | 0));
-    let free = cols - ws.reduce((a, v) => a + v, 0);
-    if (free < n + 1) { const k = (n + 1 - free) / n; for (let i = 0; i < n; i++) ws[i] = Math.max(12, Math.round(ws[i] - k)); free = cols - ws.reduce((a, v) => a + v, 0); }
-    const gw = []; for (let i = 0; i <= n; i++) gw.push(0.4 + rs());
-    const gs = gw.reduce((a, v) => a + v, 0);
-    const NUM = ['14', '1', '31', '117', '22', '7', '58', '96', '3', '41'];
-    let c = 0;
-    sTop = sBot;
-    for (let si = 0; si < n; si++) {
-      c += Math.max(1, Math.round(free * gw[si] / gs));
-      const sw = ws[si], c0 = c, c1 = c + sw - 1;
-      c += sw;
-      const h = (port ? 5 : 4) + ((rs() * 3) | 0);           // rows, canopy to counter
-      const top = sBot - h + 1;
-      if (top < sTop) sTop = top;
-      const peaked = rs() < 0.55;
-      const t0 = T.STALLS + (si / n) * 1.2;
-      const st = { c0, c1, top, src: [], t: -99 };
-      stalls.push(st);
-      const nm = NUM[si % NUM.length], mc = ((c0 + c1) >> 1) - (nm.length >> 1);
-      const canopyRows = h >= 5 ? 2 : 1;
-      const g1 = Math.round(sw * 0.5);
-      for (let r = top; r <= sBot; r++) {
-        const j = r - top;
-        for (let x = c0; x <= c1; x++) {
-          const tt = t0 + j * 0.06 + hash2(x, r) * 0.15;
-          const e = x === c0 || x === c1, ic = x - c0;
-          if (j < canopyRows) {
-            if (peaked) {
-              if (canopyRows === 2 && j === 0) { if (x > c0 && x < c1) add(3, x, r, x === c0 + 1 || x === c1 - 1 ? C_DOT : (x >= mc && x < mc + nm.length ? letter(nm[x - mc]) : C_DASH), P_TARP, 0.6, tt, G_STATIC); }
-              else add(3, x, r, x === c0 ? C_SL : x === c1 ? C_BS : C_US, P_TARP, 0.52, tt, G_STATIC);
-            } else {
-              if (canopyRows === 2 && j === 0) add(3, x, r, C_US, P_TARP, 0.6, tt, G_STATIC);
-              else add(3, x, r, e ? C_BAR : C_v, e ? P_TARP : P_CLAY, e ? 0.5 : 0.55, tt, G_STATIC);   // scalloped valance
-            }
-            continue;
+  // ---------- Jemaa el-Fnaa ----------
+  // A string of bulbs on a sagging wire between two points.
+  function bulbString(c0, r0, c1, r1, sag, t0, si) {
+    for (let x = c0 + 1; x < c1; x++) {
+      const s = (x - c0) / (c1 - c0);
+      const y = r0 + (r1 - r0) * s + sag * 4 * s * (1 - s);
+      const r = Math.floor(y), fr = y - r;
+      const bulb = (x - c0) % 3 === 0;
+      add(x, r, bulb ? 'o' : fr < 0.45 ? '-' : '_', bulb ? M_BULB : M_WIRE, 4, t0 + s * 0.3, 0, 0, si, bulb ? 0.9 + 0.2 * hash2(x, r) : 1);
+    }
+  }
+  function pole(c, r0, r1, t0) { for (let r = r0; r <= r1; r++) add(c, r, '|', M_POLE, 4, t0, 0, 0, 0, 0.9); }
+
+  // A food stall: canopy (peaked tent or striped awning with a scalloped valance and a number), a row of
+  // bulbs, a glowing interior with a cook and hanging food, a grill with embers and tagines, the counter.
+  const NUM = ['14', '1', '31', '117', '22', '7', '58', '96', '3', '41', '65', '12', '88', '27'];
+  function stall(c0, c1, top, bot, si, t0, front, rs) {
+    const sw = c1 - c0 + 1, mid = (c0 + c1) / 2, h = bot - top + 1;
+    const peaked = rs() < 0.5;
+    const cr = front ? 3 : 2;
+    const st = { c0, c1, top, bot, src: [], t: -99 };
+    const g1 = c0 + 2 + Math.round(sw * 0.38);
+    const cook = c0 + 2 + ((rs() * Math.max(1, sw - 5)) | 0);
+    const nm = NUM[si % NUM.length], nmc = Math.round(mid) - (nm.length >> 1);
+    const dim = front ? 1 : 0.78;
+    for (let r = top; r <= bot; r++) {
+      const j = r - top;
+      for (let x = c0; x <= c1; x++) {
+        const tt = t0 + j * 0.05 + hash2(x, r) * 0.12;
+        const ic = x - c0, e = x === c0 || x === c1;
+        const A4 = (k, m, sh, on) => add(x, r, k, m, 4, tt, on || 0, 0, si, (sh == null ? 1 : sh) * dim);
+        if (j < cr) {
+          if (peaked) {
+            const hw = Math.round((sw / 2) * (j + 1) / cr + 0.2), dx = Math.abs(x - mid);
+            if (dx > hw) continue;
+            if (dx > hw - 1) A4(x < mid ? '/' : '\\', M_TARP, 0.95);
+            else if (front && j === cr - 1 && x >= nmc && x < nmc + nm.length) A4(nm[x - nmc], M_SIGN, 1);
+            else A4(j === 0 ? '^' : ':', M_TARP, 0.7 + 0.12 * j);
+          } else {
+            if (j === 0) A4('_', M_TARP, 0.9);
+            else if (j === cr - 1) A4(e ? '|' : 'v', M_TARP, 0.85);
+            else if (front && x >= nmc && x < nmc + nm.length) A4(nm[x - nmc], M_SIGN, 1);
+            else A4('=', ((ic >> 1) & 1) ? M_STRIPE : M_TARP, 0.8);
           }
-          if (j === canopyRows) {
-            if (e) add(3, x, r, C_BAR, P_WOOD, 0.4, tt, G_STATIC);
-            else if (ic % 4 === 2) add(3, x, r, C_o, P_BULB, 0.9, tt, G_BULB, 0, si, F_HALO);
-            else add(3, x, r, C_SP, 0, 0, tt, G_STATIC);
-            continue;
-          }
-          if (r === sBot - 1) {   // the grill and the tagines on the counter
-            if (e) { add(3, x, r, C_BAR, P_WOOD, 0.4, tt, G_STATIC); continue; }
-            if (ic >= 2 && ic <= g1) add(3, x, r, (ic & 1) ? C_TILDE : C_CARET, P_EMBER, 0.75, tt, G_EMBER, 0, x, F_HALO);
-            else if (ic === g1 + 2 || ic === g1 + 5) add(3, x, r, C_SL, P_CLAY, 0.6, tt, G_STATIC);
-            else if (ic === g1 + 3 || ic === g1 + 6) add(3, x, r, C_BS, P_CLAY, 0.6, tt, G_STATIC);
-            else add(3, x, r, C_SP, 0, 0, tt, G_STATIC);
-            continue;
-          }
-          if (r === sBot) { add(3, x, r, x === c0 ? C_LB : x === c1 ? C_RB : C_EQ, P_WOOD, 0.55, tt, G_STATIC); continue; }
-          // taller stalls: strings of lanterns / food hanging inside
-          if (e) add(3, x, r, C_BAR, P_WOOD, 0.4, tt, G_STATIC);
-          else add(3, x, r, ic % 4 === 0 ? C_COLON : C_SP, P_SMOKE_W, 0.3, tt, G_STATIC);
+          continue;
         }
+        if (j === cr) { if (e) A4('|', M_WOOD, 0.8); else if (ic % 3 === 1) A4('o', M_BULB, 1); else A4('-', M_WIRE, 1); continue; }
+        if (r === bot) { A4(e ? '|' : ic % 4 === 0 ? '|' : '#', M_WOODD, 0.9); continue; }
+        if (r === bot - 1) { A4(e ? (x === c0 ? '[' : ']') : '=', M_WOOD, 1); continue; }
+        if (e) { A4('|', M_WOOD, 0.75); continue; }
+        if (r === bot - 2) {            // grill, tagines and food on the counter
+          if (x >= c0 + 2 && x <= g1) A4((ic & 1) ? '~' : '^', M_EMBER, 1);
+          else if ((x - g1) % 4 === 2) A4('/', M_CLAY, 1);
+          else if ((x - g1) % 4 === 3) A4('\\', M_CLAY, 1);
+          else A4(hash2(x, si) < 0.5 ? 'o' : 'O', hash2(x, si + 9) < 0.5 ? M_OLIVE : M_ORNG, 0.9);
+          continue;
+        }
+        // interior: warm back wall, hanging food, the cook
+        if (x === cook && r === bot - 4) { A4('o', M_COOK, 1); continue; }
+        if (x === cook && r === bot - 3) { A4('#', M_COOK, 1); continue; }
+        if ((x === cook - 1 || x === cook + 1) && r === bot - 3) { A4(x < cook ? '/' : '\\', M_COOK, 1); continue; }
+        if (ic % 5 === 3 && j === cr + 1) { A4('|', M_FOOD, 0.9); continue; }
+        A4(':', M_INT, 0.75 + 0.2 * hash2(x * 7, r));
       }
-      // diners on the bench in front
-      for (let x = c0 + 2; x < c1 - 1; x += 3) if (hash2(x, si) < 0.55) add(3, x, sBot + 1, C_o, P_PEOPLE, 0.42, t0 + 0.8, G_STATIC);
-      st.src = [c0 + Math.round(sw * 0.27)];
     }
+    st.src = [Math.round(c0 + 2 + (g1 - c0 - 2) / 2)];
+    stalls.push(st);
+    return st;
   }
 
-  // Pierced brass lanterns on posts in the square.
-  function buildLanterns() {
-    lanterns = [];
-    const xs = port ? [0.14, 0.5, 0.86] : [0.1, 0.36, 0.64, 0.9];
-    const lt = sBot + (port ? 5 : 4);
-    const pole = port ? 3 : 2;
+  function buildSquare() {
+    stalls = []; lanterns = [];
+    const rs = mulberry32(port ? 41 : 17);
+    // String lights on poles over the back row.
+    const ps = Math.max(18, Math.round(cols * (port ? 0.24 : 0.12)));
+    let prev = -1;
+    for (let c = 2; c < cols + ps; c += ps) {
+      const pc = Math.min(cols - 2, c), t0 = T.STALLS + 0.6 + pc / cols * 0.6;
+      pole(pc, hr - 2, bB, t0);
+      if (prev >= 0) bulbString(prev, hr - 2, pc, hr - 2, 1.6, t0 + 0.2, 0);
+      prev = pc;
+      if (pc >= cols - 2) break;
+    }
+    // Back row: small, packed stalls just below the ramparts.
+    let c = 0, si = 0;
+    while (c < cols - 6) {
+      const sw = 10 + ((rs() * 6) | 0), c1 = Math.min(cols - 1, c + sw - 1);
+      const top = bB - (4 + ((rs() * 2) | 0)) + 1;
+      stall(c, c1, top, bB, si, T.STALLS + (c / cols) * 0.8, false, rs);
+      si++;
+      c = c1 + 1 + ((rs() * 3) | 0);
+    }
+    // Crowd between the rows.
+    for (let x = 0; x < cols; x++) {
+      if (hash2(x, 77) < 0.42) {
+        add(x, bB + 1, 'o', M_PEOPLE, 4, T.STALLS + 0.9, 0, 0, 0, 0.7 + 0.3 * hash2(x, 5));
+        add(x, bB + 2, hash2(x, 6) < 0.5 ? 'A' : '#', M_PEOPLE, 4, T.STALLS + 0.9, 0, 0, 0, 0.6 + 0.2 * hash2(x, 8));
+      }
+    }
+    // Front row: bigger stalls with numbered canopies, string lights between their peaks.
+    const hF = port ? 7 : 8;
+    sTopF = bF - hF - 1;
+    c = 1;
+    const fr = [];
+    while (c < cols - 10) {
+      const sw = port ? 14 + ((rs() * 5) | 0) : 17 + ((rs() * 9) | 0);
+      const c1 = Math.min(cols - 2, c + sw - 1);
+      const top = bF - hF - ((rs() * 2) | 0) + 1;
+      fr.push(stall(c, c1, top, bF, si, T.STALLS + 0.3 + (c / cols) * 1.0, true, rs));
+      si++;
+      c = c1 + 2 + ((rs() * 2) | 0);
+    }
+    for (let i = 0; i + 1 < fr.length; i++) {
+      const a = fr[i], b = fr[i + 1];
+      bulbString(Math.round((a.c0 + a.c1) / 2), a.top - 1, Math.round((b.c0 + b.c1) / 2), b.top - 1, 2.2, T.STALLS + 1, i + 1);
+    }
+    fr.forEach((st, i) => add(Math.round((st.c0 + st.c1) / 2), st.top - 1, '*', M_BULB, 4, T.STALLS + 1, 0, 0, i, 1.1));
+    // Diners on the benches in front of the counters.
+    for (const st of fr) for (let x = st.c0 + 1; x < st.c1; x++) {
+      const dn = (x - st.c0) % 3 === 1 && hash2(x, st.top) < 0.7;
+      add(x, bF + 1, dn ? 'o' : '=', dn ? M_PEOPLE : M_WOODD, 4, T.STALLS + 0.9, 0, 0, 0, dn ? 0.95 : 0.8);
+      if (dn) add(x, bF + 2, hash2(x, 3) < 0.5 ? 'A' : '#', M_PEOPLE, 4, T.STALLS + 0.9, 0, 0, 0, 0.75);
+    }
+    // Brass lanterns on posts in the foreground, clear of the title.
+    const xs = port ? [0.12, 0.5, 0.88] : [0.06, 0.2, 0.8, 0.94];
+    const lt = bF + (port ? 3 : 3);
+    const poleN = port ? 1 : 2;
     xs.forEach((xf, i) => {
       const c = Math.round(cols * xf);
       const t0 = T.STALLS + 0.6 + i * 0.2;
-      const L = { c, top: lt, mid: lt + 3, base: lt + 5 + pole, t: -99 };
+      const L = { c, top: lt, mid: lt + 3, base: lt + 6 + poleN, t: -99 };
       lanterns.push(L);
-      const A3 = (d, r, chr, p, b, g, f) => add(3, c + d, r, chr, p, b, t0 + (r - lt) * 0.05, g, 0, i, f);
-      A3(0, lt, C_CARET, P_BRASS, 0.7, G_STATIC);
-      A3(-1, lt + 1, C_SL, P_BRASS, 0.65, G_STATIC); A3(0, lt + 1, C_US, P_BRASS, 0.6, G_STATIC); A3(1, lt + 1, C_BS, P_BRASS, 0.65, G_STATIC);
-      [[C_BAR, C_STAR, C_DOT, C_STAR, C_BAR], [C_BAR, C_DOT, C_STAR, C_DOT, C_BAR]].forEach((rw, k) =>
-        rw.forEach((chr, d) => A3(d - 2, lt + 2 + k, chr, d === 0 || d === 4 ? P_BRASS : P_LANT, d === 0 || d === 4 ? 0.6 : 0.9, d === 0 || d === 4 ? G_STATIC : G_LANT, d === 0 || d === 4 ? 0 : F_HALO)));
-      A3(-1, lt + 4, C_BS, P_BRASS, 0.6, G_STATIC); A3(0, lt + 4, C_US, P_BRASS, 0.6, G_STATIC); A3(1, lt + 4, C_SL, P_BRASS, 0.6, G_STATIC);
-      for (let r = lt + 5; r < L.base; r++) A3(0, r, C_BAR, P_BRASS, 0.42, G_STATIC);
-      A3(-1, L.base, C_US, P_BRASS, 0.4, G_STATIC); A3(0, L.base, C_BAR, P_BRASS, 0.42, G_STATIC); A3(1, L.base, C_US, P_BRASS, 0.4, G_STATIC);
+      const A3 = (d, r, k, m, sh) => add(c + d, r, k, m, 4, t0 + (r - lt) * 0.05, 0, 0, i, sh == null ? 1 : sh);
+      A3(0, lt, '^', M_BRASS);
+      A3(-2, lt + 1, '/', M_BRASS); A3(-1, lt + 1, '=', M_BRASS); A3(0, lt + 1, '=', M_BRASS); A3(1, lt + 1, '=', M_BRASS); A3(2, lt + 1, '\\', M_BRASS);
+      for (let k = 0; k < 3; k++) {
+        A3(-2, lt + 2 + k, '|', M_BRASS); A3(2, lt + 2 + k, '|', M_BRASS);
+        for (let d = -1; d <= 1; d++) A3(d, lt + 2 + k, ((d + k) & 1) ? '.' : '*', M_LANT, ((d + k) & 1) ? 0.8 : 1);
+      }
+      A3(-2, lt + 5, '\\', M_BRASS); A3(-1, lt + 5, '=', M_BRASS); A3(0, lt + 5, '=', M_BRASS); A3(1, lt + 5, '=', M_BRASS); A3(2, lt + 5, '/', M_BRASS);
+      for (let r = lt + 6; r < L.base; r++) A3(0, r, '|', M_BRASS, 0.7);
+      A3(-1, L.base, '_', M_BRASS, 0.6); A3(0, L.base, '|', M_BRASS, 0.7); A3(1, L.base, '_', M_BRASS, 0.6);
     });
+    // Strollers between the front stalls and the lanterns (kept out of the title band).
+    const tTop = Math.floor((titleY - titleTf * 0.75) / ch);
+    for (let x = 1; x < cols - 1; x++) {
+      const r = bF + 4 + ((hash2(x, 41) * 3) | 0);
+      if (r >= tTop - 1 && Math.abs(x - cols / 2) < cols * 0.36) continue;
+      if (hash2(x, 42) > 0.2) continue;
+      add(x, r - 1, 'o', M_PEOPLE, 4, T.STALLS + 1.1, 0, 0, 0, 0.85);
+      add(x, r, hash2(x, 43) < 0.5 ? 'A' : '#', M_PEOPLE, 4, T.STALLS + 1.1, 0, 0, 0, 0.7);
+    }
   }
 
-  // ---------- Cell buffer ----------
-  function put(c, chr, p, b, kind) {
-    if (stampA[c] !== stamp) { stampA[c] = stamp; touched[nT++] = c; }
-    let l = (b * 15.99) | 0;
-    if (l < 0) l = 0; else if (l > 15) l = 15;
-    cchar[c] = chr; ccol[c] = p * LEVELS + l; ckind[c] = kind; clb[c] = b > 1 ? 1 : b;
-  }
-  function putXY(x, y, chr, p, b, kind) {
-    if (x < 0 || y < 0) return;
-    const col = (x / cw) | 0, row = (y / ch) | 0;
-    if (col >= cols || row >= rows) return;
-    put(row * cols + col, chr, p, b, kind);
-  }
-  // Soft overlay: only where nothing brighter is drawn already (keeps landmark outlines on top).
-  function putSoft(col, row, chr, p, b, kind, under) {
-    if (col < 0 || col >= cols || row < 0 || row >= rows) return;
-    const i = row * cols + col;
-    if (stampA[i] === stamp && cchar[i] !== C_SP && clb[i] >= (under == null ? b * 0.9 : under)) return;
-    put(i, chr, p, b, kind);
+  // Warm light pools on the paving (square-layer coordinates), switched on with the lights.
+  function buildPools() {
+    POOL.fill(0);
+    const addPool = (cx, cy, rx, ry, a) => {
+      const c0 = Math.max(0, Math.floor(cx - rx * 2)), c1 = Math.min(cols - 1, Math.ceil(cx + rx * 2));
+      const r0 = Math.max(hr, Math.floor(cy - ry * 2)), r1 = Math.min(rows - 1, Math.ceil(cy + ry * 2));
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+        const dx = (c - cx) / rx, dy = (r - cy) / ry, v = Math.exp(-(dx * dx + dy * dy));
+        POOL[r * cols + c] += a * v;
+      }
+    };
+    for (const st of stalls) {
+      const w = (st.c1 - st.c0 + 1) / 2;
+      addPool((st.c0 + st.c1) / 2, st.bot + 2, w * 0.9, st.bot > bB ? 3.2 : 1.6, st.bot > bB ? 0.55 : 0.35);
+    }
+    for (const L of lanterns) addPool(L.c, L.base, 9, 4, 0.5);
+    for (let i = 0; i < n; i++) if (POOL[i] > 1) POOL[i] = 1;
   }
 
   // ---------- Scene state ----------
   const LINGER = 24;   // extra seconds the finished city stays up (one 24 s music loop)
   let linger = 0;
-  let t = T_START, skyT = 0, frameNo = 0, letters = 0, built = 0, resolving = 0;
+  let t = T_START, skyT = 0, wt = 0, frameNo = 0, letters = 0, built = 0, resolving = 0, fadeA = 1;
   let kTap = -99, gTap = -99;                  // minaret glow, gate arch glow (free clock)
   let kEnv = 0, gEnv = 0;
-  const SH = [0, 0, 0, 0];                     // per-layer parallax shift in cells: atlas, medina, wall, square
+  const SH = [0, 0, 0, 0, 0];                  // per-layer parallax shift in cells: atlas, far medina, near, walls, square
+
+  // ---------- Cell writing ----------
+  function put(i, r, g, b, k, e) { CR[i] = r; CG[i] = g; CB[i] = b; CK[i] = k; if (e) EMI[i] = Math.min(255, e); }
+  // Structure cell, blended over what is behind it while the loop fades out (no black silhouettes).
+  function putF(i, r, g, b, k, e) {
+    if (fadeA >= 0.999) { put(i, r, g, b, k, e); return; }
+    CR[i] += (r - CR[i]) * fadeA; CG[i] += (g - CG[i]) * fadeA; CB[i] += (b - CB[i]) * fadeA;
+    if (fadeA > 0.25) CK[i] = k;
+    EMI[i] = Math.min(255, Math.max(EMI[i] * (1 - fadeA), (e || 0) * fadeA));
+  }
+  function putRC(c, r, R, G, B, k, e, lay) {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) return;
+    const i = r * cols + c;
+    put(i, R, G, B, k, e); OVK[i] = -1; LAY[i] = lay == null ? 4 : lay;
+  }
+  function putXY(x, y, R, G, B, k, e) {
+    if (x < 0 || y < 0) return;
+    const c = (x / cw) | 0, r = (y / ch) | 0;
+    if (c >= cols || r >= rows) return;
+    putRC(c, r, R, G, B, k, e, 0);
+  }
+  // Translucent overlay (smoke, light): blend toward a colour, optionally replacing the glyph.
+  function blend(c, r, R, G, B, a, k, e) {
+    if (c < 0 || c >= cols || r < 0 || r >= rows || a <= 0) return;
+    const i = r * cols + c;
+    if (LAY[i] === 2) a *= 0.22;
+    CR[i] += (R - CR[i]) * a; CG[i] += (G - CG[i]) * a; CB[i] += (B - CB[i]) * a;
+    if (k && LAY[i] !== 2 && a > 0.12) CK[i] = k;
+    if (e) EMI[i] = Math.min(255, Math.max(EMI[i], e));
+  }
 
   function lightsUp(y, spread) {               // floodlight climbing from the ground
     if (reduced) return 1;
     return smooth((t - T.LIGHTS - y * spread) / 0.5);
   }
 
-  function drawSprites(i0, i1) {
-    const gT = reduced ? 0 : skyT;
-    const scrF = (skyT * 22) | 0;
-    for (let i = i0; i < i1; i++) {
-      const age = t - sT0[i];
+  // ---------- Sky ----------
+  const SKY_TOP = [3, 4, 18], SKY_BOT = [40, 22, 44];
+  function drawSky() {
+    const ox = SH[0];
+    const glowL = (reduced ? 1 : 0.35 + 0.65 * smooth((t - T.LIGHTS) / 2)) * fadeA;
+    for (let r = 0; r < hr; r++) {
+      const f = Math.pow(r / hr, 1.5), y = (r + 0.5) * ch;
+      const bR = SKY_TOP[0] + (SKY_BOT[0] - SKY_TOP[0]) * f, bG = SKY_TOP[1] + (SKY_BOT[1] - SKY_TOP[1]) * f, bB = SKY_TOP[2] + (SKY_BOT[2] - SKY_TOP[2]) * f;
+      const cg = Math.pow(r / hr, 5) * glowL;
+      const vv = r / hr;
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c, h = HSH[i], x = (c - ox * 0.5 + 0.5) * cw;
+        const cl = noise(x / (M * 2.4) + wt * 0.003, y / (H * 1.2) + 0.4);
+        const v = clamp((cl - 0.4) * 1.8, 0, 1) * (0.25 + 0.75 * f);
+        let R = bR + 10 * v + 66 * cg, G = bG + 8 * v + 28 * cg, B = bB + 15 * v + 14 * cg, e = 0;
+        let k = G_SKY[clamp((v * 7 + (h & 3) * 0.3) | 0, 0, 7)];
+        // Milky Way: a soft diagonal band from lower left to upper right.
+        const d = Math.abs(vv - (0.98 - 0.95 * (c / cols))) / 0.14;
+        let mw = 0;
+        if (d < 1) {
+          mw = (1 - d) * (0.35 + 0.65 * noise(x / (M * 0.45) + 0.2, y / (H * 0.5) + 0.7)) * (1 - f);
+          R += 20 * mw; G += 22 * mw; B += 40 * mw;
+          if (h < 170 * mw) k = h < 50 * mw ? C[':'] : C['.'];
+        }
+        if (r < hr * 0.75 && hash2(c - ox, r) < 0.007 + 0.012 * mw) {
+          const tw = reduced ? 0.8 : 0.5 + 0.5 * Math.sin(wt * 2.2 + h * 0.7);
+          const s = (0.35 + 0.65 * tw) * (1 - r / hr * 0.8);
+          R += 190 * s; G += 192 * s; B += 214 * s; k = h < 40 ? C['+'] : h < 110 ? C['*'] : C['.']; e = s > 0.5 ? 50 * s : 0;
+        }
+        CR[i] = R; CG[i] = G; CB[i] = B; CK[i] = k; EMI[i] = e; OVK[i] = -1; LAY[i] = 0;
+      }
+    }
+    // A slim crescent moon: glyphs only where the lit crescent covers a cell, on the bare sky, peak about 0.6.
+    const mx = moonX + ox * cw, my = moonY;
+    const appear = reduced ? 1 : clamp((t - T.MOON) / 1.1, 0, 1.2);
+    const mA = fadeA;
+    if (mA <= 0.001 || appear <= 0) return;
+    const c0 = Math.max(0, Math.floor((mx - moonR) / cw) - 1), c1 = Math.min(cols - 1, Math.ceil((mx + moonR) / cw) + 1);
+    const r0 = Math.max(0, Math.floor((my - moonR) / ch) - 1), r1 = Math.min(hr - 1, Math.ceil((my + moonR) / ch) + 1);
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      let cov = 0;
+      for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) {
+        const dx = ((c + (sx + 0.5) / 4) * cw - mx) / moonR, dy = ((r + (sy + 0.5) / 4) * ch - my) / moonR;
+        const ex = dx - 0.42, ey = dy + 0.22;
+        if (dx * dx + dy * dy <= 1 && ex * ex + ey * ey > 0.78) cov++;
+      }
+      cov /= 16;
+      if (cov < 0.12) continue;
+      const i = r * cols + c;
+      const hv = hash2(i, 31);
+      if (hv > appear) continue;
+      const b = (0.55 + 0.45 * cov) * mA;
+      if (hv > appear - 0.18 && !reduced && appear < 1.15) { CR[i] = 150 * b; CG[i] = 136 * b; CB[i] = 104 * b; CK[i] = G_RES[(hash2(i, (skyT * 18) | 0) * G_RES.length) | 0]; continue; }
+      CR[i] = 122 * b; CG[i] = 112 * b; CB[i] = 84 * b; EMI[i] = 18 * b;
+      CK[i] = cov > 0.7 ? C['O'] : cov > 0.4 ? C['o'] : C['.'];
+      LAY[i] = 0;
+    }
+  }
+
+  // ---------- Structures ----------
+  let settled = 0;
+  function drawStructures(i0, i1) {
+    const gT = skyT;
+    const lightsOn = reduced ? 1 : smooth((t - T.LIGHTS) / 1.2);
+    for (let s = i0; s < i1; s++) {
+      const g = sGrp[s];
+      const c = sCol[s] + SH[g], r = sRow[s];
+      const age = t - sT0[s];
       if (age < -RES) continue;
-      const col = sC[i] + SH[sL[i]];
-      if (col < 0 || col >= cols) continue;
-      const idx = sR[i] * cols + col;
-      const chr0 = sCh[i];
+      if (age >= 0) settled++;
+      if (c < 0 || c >= cols) continue;
+      const i = r * cols + c, m = sMat[s];
       if (age < 0) {
-        if (chr0 === C_SP && hash2(i, 3) < 0.6) continue;
         resolving++;
-        put(idx, SCR[(hash2(i, scrF) * SCR.length) | 0], P_SCR, 0.22 + 0.5 * (1 + age / RES), 0);
+        const q = 1 + age / RES, a = 0.3 + 0.7 * q;
+        putF(i, 255 * a, 200 * a, 130 * a, G_RES[(hash2(s, (skyT * 20) | 0) * G_RES.length) | 0], 30 * q);
+        OVK[i] = -1; LAY[i] = LANDMARK[m] ? 2 : g === 4 ? 4 : 3;
         continue;
       }
-      if (chr0 === C_SP) { put(idx, C_SP, 0, 0, 0); continue; }
-      built++;
-      const flash = age < 0.35 ? 0.5 * (1 - age / 0.35) : 0;
-      let p = sP[i], b = sB[i] + flash, chr = chr0, kind = 0;
-      const f = sF[i];
-      switch (sG[i]) {
-        case G_STATIC: break;
-        case G_WIN: {
-          let on = sX[i] && t > T.LIGHTS - 1.2 + sY[i];
-          if (reduced) on = !!sX[i];
-          else if (hash2(i, ((skyT * 0.25 + sY[i] * 7) | 0)) < 0.03) on = !on && t > T.LIGHTS;
-          if (!on) { p = P_WOFF; b = 0.3 + flash; }
-          else b = 0.6 + 0.25 * hash2(i, 1) + flash;
+      const shd = sSh[s];
+      let R = MR[m] * shd, G = MG[m] * shd, B = MB[m] * shd, e = ME[m], k = sCh[s];
+      let f = 1;
+      switch (MT[m]) {
+        case TY_MOON: break;
+        case TY_FLOOD: f = 0.55 + 0.45 * lightsUp(sY[s], 1.2); break;
+        case TY_MED: f = 0.62 + 0.38 * lightsOn; break;
+        case TY_WIN: {
+          let on = t >= sOn[s];
+          if (reduced) on = sOn[s] < 1e8;
+          else if (sOn[s] < 1e8 && t > T.LIGHTS && hash2(s, ((skyT * 0.25 + (s & 7)) | 0)) < 0.025) on = !on;
+          if (!on) { R = 74; G = 46; B = 42; e = 0; k = m === M_FWIN ? C['.'] : k; }
+          else { const q = reduced ? 1 : clamp((t - sOn[s]) / 0.25, 0, 1); f = 0.4 + 0.6 * q; e *= q * (0.8 + 0.3 * hash2(s, 1)); }
           break;
         }
-        case G_KOUT: {
-          const y = sY[i], lit = lightsUp(y, 1.4);
-          const pl = f & F_EDGE ? P_K_E : P_K;
-          if (p === 0) p = lit > 0.5 ? pl : P_K_D;
-          else if (p !== P_TILE && lit <= 0.5) p = P_K_D;
-          b = b * (0.62 + 0.38 * lit) + 0.04 * Math.sin(gT * 0.9 + y * 5);
+        case TY_KOUT: {
+          const y = sY[s], lit = lightsUp(y, 1.4);
+          f = 0.5 + 0.5 * lit;
+          e = m === M_KWIN || m === M_KPAN || m === M_TILE ? e * lit : 0;
+          if (m === M_KWIN && !reduced) f *= 0.92 + 0.08 * Math.sin(gT * 2.1 + s);
           if (kEnv > 0) {
-            const wy = (skyT - kTap) / 1.8;            // a warm wave climbing the tower
-            const dw = Math.abs(y - wy);
-            b = Math.min(0.86, b + 0.12 * kEnv);
-            if (dw < 0.09 && !reduced) { p = P_K_HI; b = 0.95; kind = 1; }
-            else if (p !== P_TILE) { p = P_K_E; if (f & F_EDGE && kEnv > 0.4) kind = 1; }
+            const wy = (skyT - kTap) / 1.8, dw = Math.abs(y - wy);
+            f = Math.min(1.25, f + 0.15 * kEnv);
+            if (dw < 0.06 && !reduced) { R += (255 - R) * 0.7; G += (240 - G) * 0.7; B += (200 - B) * 0.6; e = Math.max(e, 200); }
+            else e = Math.max(e, 50 * kEnv);
           }
           break;
         }
-        case G_FIN: {
+        case TY_FIN: {
           const lit = lightsUp(1, 1.4);
-          b = b * (0.55 + 0.45 * lit);
-          kind = lit > 0.5 ? 1 : 0;
+          f = 0.55 + 0.45 * lit; e *= lit;
           if (kEnv > 0) {
-            const ga = skyT - kTap - 1.6;              // the globes gleam once the wave reaches them
+            const ga = skyT - kTap - 1.6;
             if (ga > 0 && ga < 3) {
-              const pulse = 0.5 + 0.5 * Math.sin(ga * 6 - sR[i] * 0.9);
-              p = pulse > 0.6 ? P_WHITE : P_BRASS; b = 0.9 + 0.2 * pulse; kind = 1;
+              const pulse = 0.5 + 0.5 * Math.sin(ga * 6 - r * 0.9);
+              R += (255 - R) * pulse; G += (255 - G) * pulse * 0.9; B += (230 - B) * pulse * 0.7; e = 220;
             }
           }
           break;
         }
-        case G_WALL: {
-          const lit = reduced ? 1 : smooth((t - T.LIGHTS - 0.3 - sX[i] / cols * 2) / 0.6);
-          if (p === 0) p = lit > 0.5 ? (f & F_EDGE ? P_WALL_E : P_WALL) : P_WALL_D;
-          b = b * (0.7 + 0.3 * lit);
+        case TY_WALL: {
+          const lit = reduced ? 1 : smooth((t - T.LIGHTS - 0.3 - sX[s] / cols * 2) / 0.6);
+          f = (0.48 + 0.52 * lit) * (1 + 0.12 * lit * (1 - sY[s]));
           break;
         }
-        case G_GATE: {
-          const lit = lightsUp(sY[i], 0.8);
-          const band = sX[i];
-          if (p === 0) p = lit > 0.5 ? (f & F_EDGE ? P_GATE_E : P_GATE) : P_GATE_D;
-          b = b * (0.66 + 0.34 * lit);
-          if (gEnv > 0 && band <= 3) {
-            const a = skyT - gTap - band * 0.28;
-            const e = env(a, 0.15, 1.6, 1.4);
-            if (e > 0) {
-              p = band === 1 ? P_TILE : P_GOLD; b = Math.max(b, (band === 3 ? 0.4 : 0.55) + 0.45 * e);
-              if (e > 0.6 && band <= 3) kind = 1;
-              if (!reduced && band <= 2 && hash2(i, (skyT * 6) | 0) < 0.04 * e) { p = P_WHITE; b = 1; }
+        case TY_GATE: {
+          const lit = lightsUp(sY[s], 0.8), band = sX[s];
+          f = (0.5 + 0.5 * lit) * (1 + 0.1 * lit * (1 - sY[s]));
+          e = e * lit;
+          if (gEnv > 0 && band <= 4) {
+            const ea = skyT - gTap - band * 0.28;
+            const ev = env(ea, 0.15, 1.6, 1.4);
+            if (ev > 0) {
+              R += (255 - R) * 0.55 * ev; G += (222 - G) * 0.5 * ev; B += (140 - B) * 0.3 * ev; e = Math.max(e, 150 * ev);
+              if (!reduced && band <= 2 && hash2(s, (skyT * 6) | 0) < 0.04 * ev) { R = 255; G = 250; B = 230; e = 220; }
             }
           }
           break;
         }
-        case G_PASS: {
-          const lit = lightsUp(0, 0);
-          p = P_PASS; b = 0.12 + 0.14 * lit * (0.6 + 0.4 * sY[i]) + 0.4 * gEnv * (1 - sY[i] * 0.5);
+        case TY_PASS: {
+          const lit = lightsUp(0, 0), yy = sY[s];
+          const b = 0.08 + 0.26 * lit * Math.pow(1 - yy, 2.2) + 0.45 * gEnv * (1 - yy * 0.5);
+          R = 255 * b; G = 140 * b; B = 64 * b; e = 90 * b * lit;
+          if (yy > 0.35 && !gEnv) k = C['.'];
           break;
         }
-        case G_BULB: {
-          const on = reduced || t > T.LIGHTS + 0.15 * sX[i];
-          if (!on) { p = P_WOOD; b = 0.25; break; }
-          b = 0.85 + (reduced ? 0 : 0.08 * Math.sin(gT * 7 + i));
-          kind = 1;
+        case TY_BULB: {
+          const on = reduced || t > T.LIGHTS + 0.12 * sX[s];
+          if (!on) { R = 90; G = 70; B = 50; e = 0; break; }
+          const tw = reduced ? 1 : 0.88 + 0.12 * Math.sin(gT * 6 + s * 1.7);
+          f = tw;
           break;
         }
-        case G_EMBER: {
+        case TY_EMBER: {
           const on = reduced || t > T.LIGHTS;
-          const fl = reduced ? 0.5 : vnoise(sX[i] * 0.7, gT * 4);
-          b = on ? 0.5 + 0.45 * fl : 0.3;
-          chr = fl > 0.55 ? C_CARET : C_TILDE;
-          kind = on && fl > 0.6 ? 1 : 0;
+          const fl = reduced ? 0.5 : vnoise(c * 0.7, gT * 4 + s * 0.01);
+          f = on ? 0.6 + 0.5 * fl : 0.35; e = on ? e * (0.5 + 0.6 * fl) : 0;
+          k = fl > 0.55 ? C['^'] : C['~'];
+          const st = stalls[sX[s]];
+          if (st && skyT - st.t < 3) { f = Math.min(1.3, f + 0.4 * env(skyT - st.t, 0.1, 1.2, 1.5)); }
           break;
         }
-        case G_LANT: {
-          const on = reduced || t > T.LIGHTS + 0.3 + sX[i] * 0.15;
-          if (!on) { p = P_BRASS; b = 0.3; break; }
-          const L = lanterns[sX[i]], la = skyT - L.t;
-          b = 0.82 + (reduced ? 0 : 0.1 * Math.sin(gT * 2.4 + i)) + (la >= 0 && la < 7 ? 0.2 * env(la, 0.2, 5, 1.8) : 0);
-          kind = 1;
+        case TY_LANT: {
+          const li = sX[s], on = reduced || t > T.LIGHTS + 0.3 + li * 0.15;
+          if (!on) { R = 110; G = 84; B = 46; e = 0; break; }
+          const L = lanterns[li], la = L ? skyT - L.t : 99;
+          f = 0.9 + (reduced ? 0 : 0.1 * Math.sin(gT * 2.4 + s)) + (la >= 0 && la < 7 ? 0.25 * env(la, 0.2, 5, 1.8) : 0);
           break;
         }
-        case G_PALM: {
-          // palms catch a little of the floodlight from below
-          const lit = reduced ? 1 : smooth((t - T.LIGHTS) / 1.2);
-          b = b * (0.75 + 0.25 * lit * (1 - sY[i] * 0.5));
+        case TY_STALL: {
+          const on = reduced ? 1 : smooth((t - T.LIGHTS - 0.12 * sX[s]) / 0.4);
+          f = 0.42 + 0.58 * on; e *= on;
           break;
         }
       }
-      put(idx, chr, p, b, kind | (f & F_HALO && sG[i] === G_STATIC ? 1 : 0));
+      R *= f; G *= f; B *= f;
+      if (age < 0.35 && !reduced) { const f2 = 1 - age / 0.35; R += (255 - R) * 0.45 * f2; G += (236 - G) * 0.45 * f2; B += (200 - B) * 0.45 * f2; e = Math.max(e, 120 * f2); }
+      putF(i, R, G, B, k, e);
+      OVK[i] = -1; LAY[i] = LANDMARK[m] ? 2 : g === 4 ? 4 : g === 0 ? 6 : g === 1 ? 1 : 3;
     }
   }
 
-  function drawStars() {
-    const a = smooth(skyT / 1.2);
-    const sh = SH[0];
-    for (const s of milky) {
-      const col = s.c + sh;
-      if (col < 0 || col >= cols) continue;
-      put(s.r * cols + col, s.g, P_MW, a * s.b, 2);
-    }
-    for (const s of stars) {
-      const col = s.c + sh;
-      if (col < 0 || col >= cols) continue;
-      const tw = reduced ? 0.8 : 0.5 + 0.5 * Math.sin(skyT * s.sp + s.ph);
-      put(s.r * cols + col, s.g, P_STAR, a * s.b * (0.35 + 0.65 * tw), 2);
-    }
-  }
-
-  // ---------- The square: floor, warm light spill, lantern star patterns ----------
-  function drawFloor() {
-    const fa = reduced ? 1 : smooth((t - T.STALLS) / 1.4);
-    if (fa <= 0) return;
-    const poolA = reduced ? 1 : smooth((t - T.POOLS) / 2.2);
-    const sh = SH[3];
-    // sparse paving in perspective
+  // ---------- The square: perspective paving with warm light pools ----------
+  function drawGround() {
+    const ga = (reduced ? 1 : smooth((t - T.MEDINA) / 2.5)) * fadeA;
+    const lit = (reduced ? 1 : smooth((t - T.LIGHTS) / 1.2)) * fadeA;
+    const sh = SH[4];
+    const yV = yH - H * 0.35, cx = W / 2 + sh * cw;
     for (let r = hr; r < rows; r++) {
-      const p = (r - hr) / Math.max(1, rows - hr);
-      const step = Math.max(3, Math.round(9 - p * 5));
-      for (let c = ((r * 7) % step); c < cols; c += step) {
-        const h = hash2(c - sh, r);
-        if (h > 0.3) continue;
-        putSoft(c, r, C_DOT, P_FLOOR, (0.12 + 0.08 * (1 - p)) * fa, 0);
-      }
-    }
-    // warm spill under the stalls
-    const lit = reduced ? 1 : smooth((t - T.LIGHTS) / 1);
-    if (lit > 0) for (const st of stalls) for (let c = st.c0 + 1; c < st.c1; c++) {
-      const col = c + sh;
-      for (let k = 1; k <= 2; k++) {
-        const h = hash2(c, sBot + k);
-        if (h < 0.55 - k * 0.15) putSoft(col, sBot + k, k === 1 ? C_US : C_DOT, P_POOL, (0.3 - k * 0.08) * lit, 0);
+      const p = (r - hr) / Math.max(1, rows - hr), y = (r + 0.5) * ch, dy = y - yV;
+      const Z = H * 2.4 / dy, fz = Z - Math.floor(Z);
+      const seamR = fz < 0.11 * (0.6 + p);
+      const vb = 0.75 + 0.5 * p;
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c, x = (c + 0.5) * cw, h = HSH[i];
+        const X = (x - cx) / dy * 2.2, fx = X - Math.floor(X);
+        const nz = noise(x / (M * 0.55) + 0.37, y / (H * 0.5) + 0.11);
+        let R = (40 + 26 * nz) * vb, G = (27 + 17 * nz) * vb, B = (28 + 12 * nz) * vb, e = 0;
+        let k = G_PAVE[(nz * 5 + (h & 7) * 0.4) & 7];
+        if (seamR) k = C['_'];
+        else if (fx < 0.06 * (1 + p)) k = X < -0.5 ? C['/'] : X > 0.5 ? C['\\'] : C['|'];
+        const cs = clamp(c - sh, 0, cols - 1), pl = POOL[r * cols + cs] * lit;
+        if (pl > 0.01) {
+          R += 170 * pl; G += 104 * pl; B += 46 * pl;
+          if (pl > 0.35 && !seamR) k = (h & 1) ? C['='] : C['-'];
+          e = pl > 0.4 ? 40 * pl : 0;
+        }
+        put(i, R * ga + 4, G * ga + 3, B * ga + 4, ga > 0.15 ? k : 0, e); OVK[i] = -1; LAY[i] = 5;
       }
     }
     // pierced-brass star patterns around each lantern; a tapped lantern spins and brightens its stars
+    const poolA = reduced ? 1 : smooth((t - T.POOLS) / 2.2);
     for (let li = 0; li < lanterns.length; li++) {
       const L = lanterns[li];
       const on = reduced || t > T.LIGHTS + 0.3 + li * 0.15;
       if (!on) continue;
       const la = skyT - L.t, te = la >= 0 ? env(la, 0.3, 5.2, 1.8) : 0;
-      const a0 = poolA * 0.65 + te * 0.5;
+      const a0 = (poolA * 0.7 + te * 0.5) * fadeA;
       if (a0 <= 0.01) continue;
       const rot = (reduced ? skyT * 0.05 : skyT * 0.04) + (la >= 0 && la < 8 ? (reduced ? la * 0.15 : 1.4 * (la - 0.5 * Math.max(0, la - 5.5) * (la - 5.5) / 2.3)) : 0) + li;
-      const R = Math.min(W, H) * (0.12 + 0.06 * te) * (port ? 0.95 : 1);
-      const cx = (L.c + sh + 0.5) * cw, cy = (L.mid + 0.5) * ch;
-      const c0 = Math.floor((cx - R) / cw), c1 = Math.ceil((cx + R) / cw);
-      const r0 = Math.max(sBot + 1, Math.floor((cy - R * 0.55) / ch)), r1 = Math.min(rows - 1, Math.ceil((cy + R * 0.55) / ch));
+      const Rr = Math.min(W, H) * (0.13 + 0.06 * te) * (port ? 0.95 : 1);
+      const lx = (L.c + sh + 0.5) * cw, ly = (L.mid + 0.5) * ch;
+      const c0 = Math.floor((lx - Rr) / cw), c1 = Math.ceil((lx + Rr) / cw);
+      const r0 = Math.max(hr + 1, Math.floor((ly - Rr * 0.55) / ch)), r1 = Math.min(rows - 1, Math.ceil((ly + Rr * 0.55) / ch));
       for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
         if (c < 0 || c >= cols) continue;
-        const dx = (c + 0.5) * cw - cx, dy = ((r + 0.5) * ch - cy) / 0.55;
-        const d = Math.hypot(dx, dy) / R;
-        if (d > 1 || d < 0.16) continue;
+        const dx = (c + 0.5) * cw - lx, dy = ((r + 0.5) * ch - ly) / 0.55;
+        const d = Math.hypot(dx, dy) / Rr;
+        if (d > 1 || d < 0.2) continue;
         const ang = Math.atan2(dy, dx);
         const spoke = Math.cos(8 * (ang - rot));
         const ring = Math.abs(((d * 5 + 0.25) % 1) - 0.5);
         const fall = (1 - d) * (1 - d);
-        let chr = -1, b = 0;
-        if (spoke > 0.9 && ring < 0.22) { chr = C_STAR; b = 0.85; }
-        else if (spoke > 0.72) { chr = C_DOT; b = 0.5; }
-        else if (ring < 0.06 && hash2(c, r) < 0.4) { chr = C_DOT; b = 0.28; }
-        if (chr < 0) continue;
-        putSoft(c, r, chr, P_POOL, b * fall * a0 + 0.04, te > 0.3 && chr === C_STAR ? 1 : 0);
+        let k = 0, b = 0;
+        if (spoke > 0.9 && ring < 0.22) { k = C['*']; b = 0.85; }
+        else if (spoke > 0.72) { k = C['.']; b = 0.5; }
+        else if (ring < 0.06 && hash2(c, r) < 0.4) { k = C['.']; b = 0.3; }
+        if (!k) continue;
+        const i = r * cols + c;
+        if (LAY[i] !== 5) continue;
+        blend(c, r, 255, 206, 120, Math.min(1, b * fall * a0 * 1.3 + 0.05), k, te > 0.3 && k === C['*'] ? 90 : 0);
       }
     }
   }
@@ -970,12 +1221,12 @@
   // ---------- Embers from a tapped grill (fixed pool) ----------
   const MAXS = 400;
   const smx = new Float32Array(MAXS), smy = new Float32Array(MAXS), svx = new Float32Array(MAXS), svy = new Float32Array(MAXS),
-        sage = new Float32Array(MAXS), slife = new Float32Array(MAXS);
+        sage = new Float32Array(MAXS), slife = new Float32Array(MAXS), sbot = new Float32Array(MAXS);
   let nSm = 0;
-  function emitEmbers(xc, n) {
-    for (let j = 0; j < n && nSm < MAXS; j++) {
+  function emitEmbers(xc, row, n_) {
+    for (let j = 0; j < n_ && nSm < MAXS; j++) {
       const i = nSm++;
-      smx[i] = (xc + (Math.random() - 0.5) * 6) * cw; smy[i] = (sBot - 1) * ch;
+      smx[i] = (xc + (Math.random() - 0.5) * 6) * cw; smy[i] = row * ch;
       svx[i] = (Math.random() - 0.5) * cw * 6; svy[i] = -H * (0.12 + 0.12 * Math.random());
       sage[i] = 0; slife[i] = 0.7 + Math.random() * 0.8;
     }
@@ -991,47 +1242,42 @@
       smx[i] += svx[i] * dt; smy[i] += svy[i] * dt;
     }
   }
-  // Smoke plumes: a procedural field per stall (a widening, breeze-bent column with rising turbulence),
-  // so each plume reads as one soft shape instead of scattered specks.
-  function drawPlumes() {
-    const on = reduced ? 1 : smooth((t - T.SMOKE) / 1.6);
-    if (on <= 0) return;
-    const sh = SH[3], gT = reduced ? skyT * 0.3 : skyT;
-    const Hp0 = Math.max(9, Math.round(yH * (port ? 0.3 : 0.36) / ch));
-    for (let si = 0; si < stalls.length; si++) {
-      const st = stalls[si];
-      const te = env(skyT - st.t, 0.25, 2.6, 2.2);          // a tapped stall sends up a big plume
-      const big = hash2(si, 9) < 0.65;                        // some grills smoke hard, others just steam
-      const Hp = Math.round(Hp0 * (big ? 0.85 + 0.7 * hash2(si, 4) : 0.4) * (1 + (big ? 0.6 : 1.6) * te) * (0.4 + 0.6 * on));
-      const base = st.top - 1;
-      const sx = st.src[0] + sh + 0.5;
-      for (let k = 0; k < Hp; k++) {
-        const r = base - k;
-        if (r < 0) break;
-        const h = k / Hp;
-        const sway = (vnoise(si * 3.1, k * 0.12 - gT * 0.25) - 0.5) * 4 * h;
-        const cx = sx + h * h * Hp * 0.55 + sway;            // the light breeze bends it to the right
-        const w = (1.1 + h * (port ? 4 : 6)) * (1 + 0.5 * te);
-        const c0 = Math.floor(cx - w * 1.3), c1 = Math.ceil(cx + w * 1.3);
-        for (let c = c0; c <= c1; c++) {
-          if (c < 0 || c >= cols) continue;
-          const q = (c + 0.5 - cx) / w;
-          if (Math.abs(q) > 1.3) continue;
-          const nz = vnoise(c * 0.32 + si * 17, r * 0.42 + gT * 1.4);
-          const f = (1 - q * q * 0.55) * Math.pow(1 - h, 0.45) * (0.38 + 0.95 * nz) * (1 + 0.4 * te);
-          if (f < 0.36) continue;
-          const chr = f > 0.74 ? (q < 0 ? C_LP : C_RP) : f > 0.54 ? C_TILDE : (f > 0.44 ? C_COLON : C_DOT);
-          const b = (0.2 + 0.4 * Math.min(1, f) + 0.2 * te) * on;
-          putSoft(c, r, chr, k < 5 ? P_SMOKE_W : P_SMOKE, b, 0, 0.12);   // never over a landmark
-        }
-      }
-    }
-  }
   function drawEmbers() {
-    const sh = SH[3] * cw;
+    const sh = SH[4] * cw;
     for (let i = 0; i < nSm; i++) {
       const a = sage[i] / slife[i];
-      putSoft(((smx[i] + sh) / cw) | 0, (smy[i] / ch) | 0, a < 0.5 ? C_STAR : C_DOT, P_EMBER, 1 - a * 0.7, 1);
+      const c = ((smx[i] + sh) / cw) | 0, r = (smy[i] / ch) | 0;
+      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+      const v = 1 - a * 0.7;
+      putRC(c, r, 255 * v, 130 * v, 50 * v, a < 0.5 ? C['*'] : C['.'], 200 * v, 4);
+    }
+  }
+  // Smoke: a few faint wisps per grill that rise, drift with the breeze and fade. A tapped stall puffs more.
+  function drawPlumes() {
+    const on = (reduced ? 1 : smooth((t - T.SMOKE) / 1.6)) * fadeA;
+    if (on <= 0) return;
+    const sh = SH[4], gT = skyT * (reduced ? 0.3 : 1);
+    const Hp0 = Math.max(8, Math.round(yH * (port ? 0.22 : 0.26) / ch));
+    for (let si = 0; si < stalls.length; si++) {
+      const st = stalls[si];
+      const front = st.bot > bB;
+      const te = env(skyT - st.t, 0.25, 2.6, 2.2);
+      const nW = (front ? 4 : 2) + Math.round(8 * te);
+      const Hp = Hp0 * (front ? 1 : 0.6) * (1 + 0.6 * te);
+      const L = 4.5;
+      for (let w = 0; w < nW; w++) {
+        const ph = hash2(si * 31 + w, 5);
+        const age = ((gT / L + ph) % 1 + 1) % 1;
+        const r = Math.round(st.top - 1 - age * Hp);
+        if (r < 0) continue;
+        const cx = st.src[0] + sh + (hash2(si, w) - 0.5) * 3 + age * age * Hp * 0.5 + Math.sin(gT * 0.9 + w * 2.1) * 1.2 * age;
+        const a = (0.3 + 0.25 * te) * Math.sin(Math.PI * Math.min(1, age * 1.15)) * on;
+        if (a < 0.04) continue;
+        const k = age < 0.35 ? C['~'] : age < 0.65 ? C["'"] : C['.'];
+        const warm = Math.max(0, 1 - age * 3);
+        blend(Math.round(cx), r, 170 + 70 * warm, 162 + 20 * warm, 176 - 60 * warm, a, k, 0);
+        if (age > 0.3 && hash2(si + w, 9) < 0.5) blend(Math.round(cx) + 1, r, 160, 156, 172, a * 0.6, C['.'], 0);
+      }
     }
   }
 
@@ -1040,13 +1286,14 @@
     if (kEnv <= 0) return;
     const ga = skyT - kTap - 1.6;
     if (ga < 0 || ga > 3.2) return;
-    const e = env(ga, 0.3, 2, 0.9), sh = SH[1];
+    const e = env(ga, 0.3, 2, 0.9), sh = SH[2];
     globeRows.forEach((r, j) => {
-      const n = 3 - j;
-      for (let k = 0; k < n; k++) {
-        const a = (reduced ? 0.4 : ga * 3.2) + k * 2 * Math.PI / n + j;
+      const nn = 3 - j;
+      for (let k = 0; k < nn; k++) {
+        const a = (reduced ? 0.4 : ga * 3.2) + k * 2 * Math.PI / nn + j;
         const c = Math.round(kcK + sh + Math.cos(a) * (2.6 - j * 0.5)), rr = Math.round(r + Math.sin(a) * 0.9);
-        putSoft(c, rr, k % 2 ? C_PLUS : C_STAR, k % 2 ? P_BRASS : P_WHITE, 0.6 + 0.4 * e, 1);
+        const v = 0.6 + 0.4 * e;
+        if (c >= 0 && c < cols && rr >= 0) putRC(c, rr, 255 * v, (k % 2 ? 210 : 250) * v, (k % 2 ? 110 : 220) * v, k % 2 ? C['+'] : C['*'], 200 * v, 2);
       }
     });
   }
@@ -1055,54 +1302,54 @@
   let circles = [];   // { c, r, t0 } in square-layer cells
   function addCircle(x, y) {
     if (circles.length >= 3) circles.shift();
-    const c = clamp(Math.round(x / cw - SH[3]), 7, cols - 8), r = clamp(Math.round(y / ch), sBot + 3, rows - 4);
+    const c = clamp(Math.round(x / cw - SH[4]), 7, cols - 8), r = clamp(Math.round(y / ch), bF + 3, rows - 4);
     circles.push({ c, r, t0: skyT });
     music('event', 'story', { x: x / W });
   }
   function drawCircles() {
-    const sh = SH[3];
+    const sh = SH[4];
     circles = circles.filter(o => skyT - o.t0 < 12);
     for (const o of circles) {
       const a = skyT - o.t0, e = env(a, 0.6, 9.4, 2);
       if (e <= 0) continue;
-      const n = 11, rx = port ? 5.2 : 6.5, ry = 1.7;
-      for (let k = 0; k < n; k++) {
-        const ang = (k + 0.5) / n * Math.PI * 2;
+      const rx = port ? 5.2 : 6.5, ry = 1.7;
+      // warm ring of light on the floor
+      for (let k = 0; k < 28; k++) {
+        const ang = k / 28 * Math.PI * 2 + 0.17;
+        blend(Math.round(o.c + Math.cos(ang) * rx * 0.6) + sh, Math.round(o.r + Math.sin(ang) * ry * 0.55), 255, 196, 110, 0.4 * e, C['.'], 0);
+      }
+      for (let k = 0; k < 11; k++) {
+        const ang = (k + 0.5) / 11 * Math.PI * 2;
         const c = Math.round(o.c + Math.cos(ang) * rx) + sh, r = Math.round(o.r + Math.sin(ang) * ry);
-        putSoft(c, r, C_o, P_PEOPLE, 0.55 * e + 0.05, 0);
+        putRC(c, r, 210 * e, 150 * e, 118 * e, C['o'], 0);
+        putRC(c, r + 1, 150 * e, 100 * e, 80 * e, C['A'], 0);
       }
       // the storyteller in the middle, gesturing, with a small lantern at his feet
       const g = reduced ? 0 : ((skyT * 2) | 0) % 2;
-      putSoft(o.c + sh, o.r - 1, C_o, P_PEOPLE, 0.8 * e, 0);
-      putSoft(o.c - 1 + sh, o.r, g ? C_BS : C_DASH, P_PEOPLE, 0.75 * e, 0);
-      putSoft(o.c + sh, o.r, C_BAR, P_PEOPLE, 0.75 * e, 0);
-      putSoft(o.c + 1 + sh, o.r, g ? C_SL : C_DASH, P_PEOPLE, 0.75 * e, 0);
-      putSoft(o.c + 2 + sh, o.r + 1, C_i, P_LANT, 0.95 * e, 1);
-      // warm ring of light on the floor
-      for (let k = 0; k < 18; k++) {
-        const ang = k / 18 * Math.PI * 2 + 0.17;
-        if (hash2(k, o.t0 * 10 | 0) < 0.4) continue;
-        putSoft(Math.round(o.c + Math.cos(ang) * rx * 0.55) + sh, Math.round(o.r + Math.sin(ang) * ry * 0.5), C_DOT, P_POOL, 0.3 * e, 0);
-      }
+      putRC(o.c + sh, o.r - 1, 230 * e, 170 * e, 130 * e, C['o'], 0);
+      putRC(o.c - 1 + sh, o.r, 220 * e, 160 * e, 120 * e, g ? C['\\'] : C['-'], 0);
+      putRC(o.c + sh, o.r, 220 * e, 160 * e, 120 * e, C['|'], 0);
+      putRC(o.c + 1 + sh, o.r, 220 * e, 160 * e, 120 * e, g ? C['/'] : C['-'], 0);
+      putRC(o.c + 2 + sh, o.r + 1, 255 * e, 210 * e, 110 * e, C['i'], 160 * e);
     }
   }
 
-  let cals = [];   // { x (cells, square layer), dir, v }
+  let cals = [];   // { x (cells, wall layer), dir, v }
   const CAL_R = ['.---.      ,_', '[___]=~(__)/\'', ' O  O  /\\/\\  '];   // facing right: green carriage, then the horse
   const CAL_R2 = ' O  O  |\\/|  ';
   function spawnCal(dir, user) {
     if (cals.length >= 3) cals.shift();
     const v = cols * (reduced ? 0.03 : 0.065);
-    cals.push({ x: dir > 0 ? -10 : cols + 1, dir, v });
+    cals.push({ x: dir > 0 ? -14 : cols + 1, dir, v });
     music('event', 'caleche', { x: dir > 0 ? 0.1 : 0.9, user: !!user });
   }
   function updateCals(dt) {
     for (const k of cals) k.x += k.dir * k.v * dt;
-    cals = cals.filter(k => k.x > -14 && k.x < cols + 14);
+    cals = cals.filter(k => k.x > -16 && k.x < cols + 16);
   }
   function drawCals() {
-    const sh = SH[2];
-    const r0 = hr - 2;
+    const sh = SH[3];
+    const r0 = hr - 3;
     for (const k of cals) {
       const legs = reduced ? 0 : ((skyT * 6) | 0) % 2;
       for (let j = 0; j < 3; j++) {
@@ -1114,14 +1361,13 @@
           const c = Math.round(k.x) + q + sh;
           if (c < 0 || c >= cols) continue;
           const horse = k.dir > 0 ? q >= 6 : q <= s.length - 7;
-          const wheel = chs === 'O';
-          const lamp = chs === '=' ;
-          put((r0 + j) * cols + c, letter(chs), horse ? P_HORSE : wheel ? P_WOOD : lamp ? P_LANT : P_CAL, horse ? 0.7 : 0.8, 0);
+          const wheel = chs === 'O', lamp = chs === '=';
+          const col = horse ? [200, 160, 126] : wheel ? [170, 110, 66] : lamp ? [255, 204, 100] : [80, 180, 120];
+          putRC(c, r0 + j, col[0], col[1], col[2], ci(chs), lamp ? 120 : 0, 3);
         }
       }
-      // carriage lamp
       const lc = Math.round(k.x) + (k.dir > 0 ? 0 : CAL_R[0].length - 1) + sh;
-      if (lc >= 0 && lc < cols) put((r0) * cols + lc, C_STAR, P_LANT, 0.95, 1);
+      if (lc >= 0 && lc < cols) putRC(lc, r0, 255, 214, 120, C['*'], 200, 3);
     }
   }
 
@@ -1141,22 +1387,23 @@
   function drawShooters() {
     for (const s of shooters) {
       const a = 1 - s.age / s.life, sp = Math.hypot(s.vx, s.vy), ux = s.vx / sp, uy = s.vy / sp;
-      const chr = ux * uy > 0 ? C_BS : C_SL;
+      const k_ = ux * uy > 0 ? C['\\'] : C['/'];
       for (let k = 0; k < 12; k++) {
         const x = s.x - ux * k * cw * 0.9, y = s.y - uy * k * cw * 0.9;
-        const col = (x / cw) | 0;
-        if (y >= (ridge[clamp(col, 0, cols - 1)] - 1) * ch) continue;
-        putXY(x, y, k === 0 ? C_STAR : k < 4 ? chr : C_DOT, k === 0 ? P_WHITE : P_STAR, a * (1.1 - k * 0.08), k === 0 ? 3 : 2);
+        if (y >= (ridge[clamp((x / cw) | 0, 0, cols - 1)] - 1) * ch) continue;
+        const v = a * (1.1 - k * 0.08);
+        putXY(x, y, (k === 0 ? 255 : 200) * v, (k === 0 ? 255 : 210) * v, 255 * v, k === 0 ? C['*'] : k < 4 ? k_ : C['.'], k === 0 ? 200 * v : 0);
       }
     }
   }
 
   // ---------- Gentle fireworks (fixed pools) ----------
+  const FW = [[255, 206, 96], [80, 220, 200], [255, 120, 140], [255, 160, 70], [255, 255, 255]];
   const MAXP = 1200, MAXR = 6;
   const fx = new Float32Array(MAXP), fy = new Float32Array(MAXP), fvx = new Float32Array(MAXP), fvy = new Float32Array(MAXP),
-        fage = new Float32Array(MAXP), flife = new Float32Array(MAXP), fp = new Uint16Array(MAXP);
+        fage = new Float32Array(MAXP), flife = new Float32Array(MAXP), fp = new Uint8Array(MAXP);
   const rx = new Float32Array(MAXR), ry = new Float32Array(MAXR), rvy = new Float32Array(MAXR), rty = new Float32Array(MAXR),
-        rg = new Float32Array(MAXR), rp = new Uint16Array(MAXR);
+        rg = new Float32Array(MAXR), rp = new Uint8Array(MAXR);
   let np = 0, nr = 0;
   function launch(x, y) {
     if (nr >= MAXR) return;
@@ -1165,16 +1412,16 @@
     rty[i] = Math.min(y, (wallTop - 6) * ch);
     rg[i] = H * (reduced ? 0.8 : 1.1);
     rvy[i] = -Math.sqrt(2 * rg[i] * Math.max(1, ry[i] - rty[i]));
-    rp[i] = FW[(Math.random() * FW.length) | 0];
+    rp[i] = (Math.random() * FW.length) | 0;
     music('event', 'launch', { x: x / W, dur: Math.sqrt(2 * Math.max(1, ry[i] - rty[i]) / rg[i]) });
   }
   function burst(x, y, p) {
-    const n = reduced ? 40 + ((Math.random() * 16) | 0) : 80 + ((Math.random() * 40) | 0);
+    const nn = reduced ? 40 + ((Math.random() * 16) | 0) : 80 + ((Math.random() * 40) | 0);
     let p2 = p;
-    while (p2 === p) p2 = FW[(Math.random() * FW.length) | 0];
+    while (p2 === p) p2 = (Math.random() * FW.length) | 0;
     const sp = H * (0.09 + 0.05 * Math.random()) * (reduced ? 0.55 : 1);
     music('event', 'burst', { x: x / W, calm: reduced });
-    for (let j = 0; j < n && np < MAXP; j++) {
+    for (let j = 0; j < nn && np < MAXP; j++) {
       const z = 2 * Math.random() - 1, a = Math.random() * 6.2832, rr = Math.sqrt(1 - z * z);
       const v = sp * (0.85 + 0.15 * Math.random()), i = np++;
       fx[i] = x; fy[i] = y; fvx[i] = rr * Math.cos(a) * v; fvy[i] = rr * Math.sin(a) * v;
@@ -1202,88 +1449,74 @@
   }
   function drawFireworks() {
     for (let i = 0; i < nr; i++) {
-      putXY(rx[i], ry[i], C_CARET, P_ROCKET, 1, 3);
-      for (let k = 1; k <= 3; k++) putXY(rx[i], ry[i] + k * ch, k < 2 ? C_COLON : C_DOT, P_ROCKET, 0.7 - 0.15 * k, 2);
+      putXY(rx[i], ry[i], 255, 225, 170, C['^'], 200);
+      for (let k = 1; k <= 3; k++) { const v = 0.7 - 0.15 * k; putXY(rx[i], ry[i] + k * ch, 255 * v, 225 * v, 170 * v, k < 2 ? C[':'] : C['.'], 0); }
     }
     for (let i = 0; i < np; i++) {
       const a = fage[i] / flife[i];
       if (fy[i] >= wallTop * ch) continue;
       if (a > 0.55 && hash2(i, frameNo) < 0.25) continue;
-      const chr = a < 0.25 ? C_STAR : a < 0.4 ? C_o : a < 0.7 ? C_PLUS : C_DOT;
-      putXY(fx[i], fy[i], chr, fp[i], 0.3 + 0.7 * Math.pow(1 - a, 0.7), 2);
+      const k = a < 0.25 ? C['*'] : a < 0.4 ? C['o'] : a < 0.7 ? C['+'] : C['.'];
+      const v = 0.3 + 0.7 * Math.pow(1 - a, 0.7), col = FW[fp[i]];
+      putXY(fx[i], fy[i], col[0] * v, col[1] * v, col[2] * v, k, 160 * v);
     }
   }
 
   // ---------- Drawing ----------
-  function drawCells(alpha) {
+  // Quantise, bucket by colour and draw; fill the backing and glow images.
+  function drawCells() {
+    const bd = bImg.data, ed = eImg.data;
     counts.fill(0);
-    for (let i = 0; i < nT; i++) counts[ccol[touched[i]]]++;
+    let nl = 0;
+    for (let i = 0; i < n; i++) {
+      const R = CR[i], G = CG[i], B = CB[i];
+      const r = Math.min(255, R * 1.22 + 6), g = Math.min(255, G * 1.22 + 6), b = Math.min(255, B * 1.22 + 6);
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      keys[i] = key; counts[key]++;
+      if (CK[i]) nl++;
+      const j = i * 4;
+      const bk = LAY[i] === 0 || LAY[i] === 5 ? 0.14 : LAY[i] === 6 ? 0.22 : 0.5;
+      bd[j] = R * bk; bd[j + 1] = G * bk; bd[j + 2] = B * bk; bd[j + 3] = 255;
+      const e = EMI[i];
+      if (e) { const s = e / 255; ed[j] = Math.min(255, R) * s; ed[j + 1] = Math.min(255, G) * s; ed[j + 2] = Math.min(255, B) * s; ed[j + 3] = 255; }
+      else { ed[j] = 0; ed[j + 1] = 0; ed[j + 2] = 0; ed[j + 3] = 0; }
+    }
+    letters = nl;
+    bctx.putImageData(bImg, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(back, 0, 0, cols * cw, rows * ch);
+
     let acc = 0;
-    for (let c = 0; c < NCOLOR; c++) { const n = counts[c]; counts[c] = acc; acc += n; }
-    for (let i = 0; i < nT; i++) { const c = touched[i]; order[counts[ccol[c]]++] = c; }
-    let cur = -1, n = 0, fw = -1;
-    for (let i = 0; i < nT; i++) {
-      const c = order[i];
-      if (cchar[c] === C_SP) continue;
-      const f = ckind[c] & 2;
-      if (f !== fw) { fw = f; ctx.globalAlpha = f ? 1 : alpha; }
-      const cc = ccol[c];
-      if (cc !== cur) { cur = cc; ctx.fillStyle = COLSTR[cc]; }
-      const row = (c / cols) | 0;
-      ctx.fillText(CH[cchar[c]], (c - row * cols) * cw, row * ch);
-      n++;
+    for (let c = 0; c < NKEY; c++) { const v = counts[c]; counts[c] = acc; acc += v; }
+    for (let i = 0; i < n; i++) order[counts[keys[i]]++] = i;
+    ctx.textBaseline = 'top';
+    ctx.font = cellFont;
+    let cur = -1;
+    for (let k = 0; k < n; k++) {
+      const i = order[k], ky = keys[i];
+      if (CK[i] === 0) continue;
+      if (ky !== cur) { cur = ky; ctx.fillStyle = colStr(ky); }
+      const row = (i / cols) | 0;
+      ctx.fillText(CH[CK[i]], (i - row * cols) * cw, row * ch);
     }
-    ctx.globalAlpha = 1;
-    letters = n;
-  }
 
-  let halos = [];
-  function makeHalos() {
-    const R = Math.max(6, cw * 2.2);
-    halos = PAL.map(([r, g, b]) => {
-      const c = document.createElement('canvas');
-      c.width = c.height = Math.ceil(R * 2);
-      const x = c.getContext('2d'), gr = x.createRadialGradient(R, R, 0, R, R, R);
-      gr.addColorStop(0, 'rgba(255,255,255,0.6)');
-      gr.addColorStop(0.2, `rgba(${r | 0},${g | 0},${b | 0},0.5)`);
-      gr.addColorStop(0.55, `rgba(${r | 0},${g | 0},${b | 0},0.12)`);
-      gr.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
-      x.fillStyle = gr; x.fillRect(0, 0, c.width, c.height);
-      return c;
-    });
-  }
-  function drawHalos(alpha) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < nT; i++) {
-      const c = touched[i];
-      if (!(ckind[c] & 1) || cchar[c] === C_SP) continue;
-      const img = halos[(ccol[c] / LEVELS) | 0], row = (c / cols) | 0;
-      ctx.globalAlpha = clb[c] * (ckind[c] & 2 ? 1 : alpha) * 0.55;
-      ctx.drawImage(img, (c - row * cols + 0.5) * cw - img.width / 2, (row + 0.5) * ch - img.height / 2);
-    }
-    ctx.restore();
-  }
-
-  // Bloom: shrink the frame, remove the background with 'difference', blur, and add it back on top.
-  const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
-  const GLOW_DIV = 5, GLOW_A = 0.72;
-  function drawGlow() {
-    const gw = Math.ceil(W / GLOW_DIV), gh = Math.ceil(H / GLOW_DIV);
-    if (glow.width !== gw || glow.height !== gh) { glow.width = gw; glow.height = gh; }
-    gctx.setTransform(1, 0, 0, 1, 0, 0);
+    // Bloom from emissive cells (windows, bulbs, lanterns, embers, finial), blurred at grid resolution.
+    ectx.putImageData(eImg, 0, 0);
     gctx.globalCompositeOperation = 'copy';
-    gctx.filter = 'blur(2px)';
-    gctx.drawImage(canvas, 0, 0, gw, gh);
+    gctx.filter = 'blur(1.3px)';
+    gctx.drawImage(emis, 0, 0);
     gctx.filter = 'none';
-    gctx.globalCompositeOperation = 'difference';
-    gctx.setTransform(gw / W, 0, 0, gh / H, 0, 0);
-    gctx.fillStyle = bgGrad;
-    gctx.fillRect(0, 0, W, H);
+    hctx.globalCompositeOperation = 'copy';
+    hctx.filter = 'blur(3.5px)';
+    hctx.drawImage(emis, 0, 0);
+    hctx.filter = 'none';
     ctx.save();
+    ctx.imageSmoothingEnabled = true;
     ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = GLOW_A;
-    ctx.drawImage(glow, 0, 0, W, H);
+    ctx.globalAlpha = 0.5;
+    ctx.drawImage(glow, 0, 0, cols * cw, rows * ch);
+    ctx.globalAlpha = 0.4;
+    ctx.drawImage(halo, 0, 0, cols * cw, rows * ch);
     ctx.restore();
   }
 
@@ -1302,21 +1535,20 @@
   }
   function drawTitle(alpha) {
     const tc = titleClock();
-    const n = titleCount(tc);
-    if (!n || alpha < 0.01) return;
+    const nn = titleCount(tc);
+    if (!nn || alpha < 0.01) return;
     const full = TITLE_A + TITLE_B;
-    const tf = Math.round(clamp(Math.min(W * 0.072, H * 0.058), 16, 56));
+    const tf = titleTf;
     ctx.save();
     ctx.font = `700 ${tf}px ${MONO}`;
     ctx.textBaseline = 'middle';
     const adv = ctx.measureText('M').width * 1.08;
-    const yTop = (lanterns.length ? lanterns[0].base + 1 : sBot + 6) * ch;
-    const y = Math.min(H - tf * 1.9 - (port ? 34 : 14), yTop + (H - yTop) * 0.45);
+    const y = titleY;
     const x0 = W / 2 - adv * full.length / 2;
     ctx.globalAlpha = alpha;
     ctx.shadowColor = 'rgba(255,150,40,0.95)';
     ctx.shadowBlur = tf * 0.45;
-    for (let k = 0; k < n; k++) {
+    for (let k = 0; k < nn; k++) {
       const s = full[k];
       if (s === ' ') continue;
       const tk = k < TITLE_A.length ? T.TITLE + k * TA_STEP : TB_START + (k - TITLE_A.length) * TB_STEP;
@@ -1325,7 +1557,7 @@
       ctx.fillText(s, x0 + k * adv, y);
     }
     const doneT = TB_START + TITLE_B.length * TB_STEP;
-    if (!reduced && tc < doneT + 1.6 && (skyT % 0.8) < 0.45) { ctx.fillStyle = '#ffe2b0'; ctx.fillText('_', x0 + n * adv, y); }
+    if (!reduced && tc < doneT + 1.6 && (skyT % 0.8) < 0.45) { ctx.fillStyle = '#ffe2b0'; ctx.fillText('_', x0 + nn * adv, y); }
     const sub = smooth((tc - doneT - 0.2) / 0.8);
     if (sub > 0) {
       ctx.globalAlpha = alpha * sub * 0.85;
@@ -1339,30 +1571,27 @@
   }
 
   function render() {
-    ctx.fillStyle = bgGrad;
+    ctx.fillStyle = '#05040c';
     ctx.fillRect(0, 0, W, H);
-    ctx.textBaseline = 'top';
-    ctx.font = cellFont;
     const alpha = reduced ? 1 : Math.min(smooth(t / 0.8), 1 - smooth((t - T.FADE) / T.FADE_DUR));
-    stamp++; nT = 0; built = 0; resolving = 0;
+    fadeA = reduced ? 1 : 1 - smooth((t - T.FADE) / T.FADE_DUR);
+    settled = 0; resolving = 0;
     kEnv = env(skyT - kTap, 0.4, reduced ? 4 : 3.4, 1.8);
     gEnv = env(skyT - gTap, 0.2, reduced ? 3.4 : 2.6, 1.6);
-    drawStars();
+    EMI.fill(0);
+    drawSky();
     drawShooters();
     drawFireworks();
-    if (alpha > 0.001) {
-      drawSprites(0, nMid);
-      drawCals();
-      drawFloor();
-      drawSprites(nMid, nS);
-      drawCircles();
-      drawKoutFx();
-      drawPlumes();
-      drawEmbers();
-    }
-    drawCells(alpha);
-    drawHalos(alpha);
-    drawGlow();
+    drawStructures(0, nMid);
+    drawGround();
+    drawCals();
+    drawStructures(nMid, nS);
+    drawCircles();
+    drawKoutFx();
+    drawPlumes();
+    drawEmbers();
+    built = nS ? settled / nS : 0;
+    drawCells();
     drawTitle(alpha);
   }
 
@@ -1378,7 +1607,7 @@
   }
   function updateHud(now) {
     const tail = paused ? 'paused' : `${fps} fps`;
-    const pct = nSolid ? (100 * built / nSolid).toFixed(1) : '0.0';
+    const pct = (100 * built).toFixed(1);
     hudEl.textContent = W < 640 ? `${phaseName()}  built ${pct}%  ${tail}`
       : `phase ${phaseName()}  built ${pct}%  letters ${letters.toLocaleString('en-US')}  ${tail}`;
     hudT = now;
@@ -1390,7 +1619,7 @@
     if (needResize) resize();
     if (!paused) {
       const t1 = t, tc1 = titleClock(), typed1 = titleCount(tc1);
-      skyT += dt;
+      skyT += dt; wt += dt * CALM;
       if (!reduced) {
         // Linger on the finished city: the scene clock waits just before the fade for one more music loop.
         if (t < T.FADE - 0.3) linger = 0;
@@ -1411,7 +1640,7 @@
       updateFireworks(dt);
       updateShooters(dt);
       if (Math.abs(parTo - par) > 0.002) par += (parTo - par) * Math.min(1, dt * 1.6);
-      SH[0] = Math.round(-par * 1); SH[1] = Math.round(-par * 2); SH[2] = Math.round(-par * 3); SH[3] = Math.round(-par * 4.5);
+      SH[0] = Math.round(-par * 0.6); SH[1] = Math.round(-par * 1.2); SH[2] = Math.round(-par * 2); SH[3] = Math.round(-par * 3); SH[4] = Math.round(-par * 4.5);
       render(); dirty = false; frames++;
       soundCues(t1, t, typed1, tc1);
     } else if (dirty) { render(); dirty = false; frames++; }
@@ -1431,11 +1660,12 @@
     if (crossed(a, b, T.KOUT + T.KOUT_DUR * 0.92)) music('event', 'globes');
     if (crossed(a, b, T.GATE)) music('event', 'build', { dur: T.GATE_DUR, low: 1 });
     if (resolving > 0) music('event', 'resolve');
-    stalls.forEach((s, i) => { if (crossed(a, b, T.STALLS + (i / stalls.length) * 1.2)) music('event', 'stall', { i }); });
+    const fr = stalls.filter(s => s.bot > bB);
+    fr.forEach((s, i) => { if (crossed(a, b, T.STALLS + 0.3 + (s.c0 / cols) * 1.0)) music('event', 'stall', { i }); });
     if (crossed(a, b, T.LIGHTS)) music('event', 'lightsOn');
     lanterns.forEach((L, i) => { if (crossed(a, b, T.LIGHTS + 0.3 + i * 0.15)) music('event', 'lanternOn', { i }); });
-    const tc = titleClock(), n = titleCount(tc);
-    if (n > typed1) music('event', 'type', { space: (TITLE_A + TITLE_B)[n - 1] === ' ' });
+    const tc = titleClock(), nn = titleCount(tc);
+    if (nn > typed1) music('event', 'type', { space: (TITLE_A + TITLE_B)[nn - 1] === ' ' });
     if (crossed(tc1, tc, TB_START + TITLE_B.length * TB_STEP + 0.1)) music('event', 'titleDone');
     if (crossed(a, b, T.FADE)) music('event', 'fade');
   }
@@ -1443,7 +1673,7 @@
   function togglePause() { paused = !paused; dirty = true; updateHud(performance.now()); music(paused ? 'pause' : 'resume'); }
   function replay() {
     t = T_START; np = 0; nr = 0; nSm = 0; shooters = []; circles = []; cals = []; kTap = gTap = -99;
-    lanterns.forEach(L => { L.t = -99; });
+    lanterns.forEach(L => { L.t = -99; }); stalls.forEach(s => { s.t = -99; });
     paused = false; dirty = true; music('resume'); music('restart');
   }
 
@@ -1451,24 +1681,28 @@
   const isBuilt = t0 => reduced || (t >= t0 && t < T.FADE + T.FADE_DUR * 0.6);
   function onKout(x, y) {
     if (!isBuilt(T.KOUT + 0.6)) return false;
-    const cx = (kcK + SH[1] + 0.5) * cw;
+    const cx = (kcK + SH[2] + 0.5) * cw;
     return y >= (topK - 1) * ch && y <= hr * ch && Math.abs(x - cx) <= (eK + 1.5) * cw;
   }
   function onGate(x, y) {
     if (!isBuilt(T.GATE + 0.6)) return false;
-    const c = x / cw - SH[2];
-    return Math.abs(c - gc - 0.5) <= ghw + 1 && y >= (gTop - 1) * ch && y <= hr * ch;
+    const c = x / cw - SH[3];
+    return Math.abs(c - gc - 0.5) <= ghw + 1 && y >= (gTop - 2) * ch && y <= hr * ch;
   }
   function stallAt(x, y) {
     if (!isBuilt(T.STALLS + 0.6)) return -1;
-    if (y > (sBot + 1.5) * ch) return -1;
-    const c = x / cw - SH[3];
-    for (let i = 0; i < stalls.length; i++) if (y >= (stalls[i].top - 1) * ch && c >= stalls[i].c0 - 0.5 && c <= stalls[i].c1 + 1.5) return i;
+    const c = x / cw - SH[4], r = y / ch;
+    // front row first: it is drawn over the back row
+    for (let pass = 0; pass < 2; pass++) for (let i = 0; i < stalls.length; i++) {
+      const s = stalls[i];
+      if ((s.bot > bB) !== (pass === 0)) continue;
+      if (r >= s.top - 1 && r <= s.bot + 1.5 && c >= s.c0 - 0.5 && c <= s.c1 + 1.5) return i;
+    }
     return -1;
   }
   function lanternAt(x, y) {
     if (!isBuilt(T.STALLS + 1)) return -1;
-    const c = x / cw - SH[3], r = y / ch, pad = port ? 4 : 3;
+    const c = x / cw - SH[4], r = y / ch, pad = port ? 4 : 3.5;
     for (let i = 0; i < lanterns.length; i++) {
       const L = lanterns[i];
       if (Math.abs(c - L.c - 0.5) <= pad && r >= L.top - 1.5 && r <= L.base + 1) return i;
@@ -1484,7 +1718,7 @@
     } else if (si >= 0) {
       const st = stalls[si];
       st.t = skyT;
-      for (const s of st.src) emitEmbers(s, reduced ? 5 : 18);
+      for (const s of st.src) emitEmbers(s, st.bot - 2, reduced ? 5 : 18);
       music('event', 'sizzle', { x: x / W });
     } else if (onGate(x, y)) {
       gTap = skyT;
@@ -1492,7 +1726,7 @@
     } else if (onKout(x, y)) {
       kTap = skyT;
       music('event', 'kout', { x: x / W });
-    } else if (y > (sBot + 1.5) * ch) {
+    } else if (y > (bF + 1.5) * ch) {
       if (storyNext++ % 2 === 0) addCircle(x, y);
       else spawnCal(x < W / 2 ? 1 : -1, true);
     } else if (y > wallTop * ch) {
@@ -1543,9 +1777,14 @@
   const zh = String(pref).toLowerCase().startsWith('zh');
   document.documentElement.lang = zh ? 'zh-Hant' : 'en';
   const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
-  hintEl.textContent = touch ? (zh ? '點宣禮塔、燈籠、小吃攤、城門、廣場或天空 · 雙擊暫停' : 'tap minaret, lantern, stalls, gate, square or sky')
-                             : (zh ? '點宣禮塔發光 · 燈籠轉星光 · 小吃攤冒煙 · 城門亮拱 · 廣場說書人/馬車 · 天空流星 · 雙擊/空白鍵 暫停 · R 重播 · M 音樂'
-                                   : 'click minaret: glow · lantern: stars · stalls: smoke · gate: arch · square: storyteller / carriage · sky: stars · double-click / Space pause · R replay · M music');
+  const narrow = () => (window.innerWidth || 1000) < 640;
+  const setHint = () => {
+    hintEl.textContent = touch || narrow() ? (zh ? '點宣禮塔、燈籠、小吃攤、城門、廣場或天空 · 雙擊暫停' : 'tap minaret, lantern, stalls, gate, square or sky')
+                                 : (zh ? '點宣禮塔發光 · 燈籠轉星光 · 小吃攤冒煙 · 城門亮拱 · 廣場說書人/馬車 · 天空流星 · 雙擊/空白鍵 暫停 · R 重播 · M 音樂'
+                                       : 'click minaret: glow · lantern: stars · stalls: smoke · gate: arch · square: storyteller / carriage · sky: stars · double-click / Space pause · R replay · M music');
+  };
+  setHint();
+  addEventListener('resize', setHint);
 
   // Score: an original instrumental piece in D Hijaz (D Eb F# G A Bb C) at 120 bpm, 12 bars = one 24 s
   // scene loop. Bars 0-1: a free oud phrase over a D/A drone while the sky and the Atlas appear;
