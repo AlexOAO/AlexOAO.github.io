@@ -118,8 +118,9 @@
     FADE: 21.0, FADE_DUR: 2.4, END: 24.0
   };
   const FLOOD = [T.FLOOD, T.FLOOD + 0.6, T.FLOOD + 1.2];   // Hagia Sophia, Blue Mosque, Galata
-  const PHASES = [[0, 'sky'], [T.FAR, 'peninsula'], [T.HS, 'hagia sophia'], [T.BM, 'blue mosque'], [T.GAL, 'galata'],
-    [T.BRIDGE, 'bridge'], [T.FLOOD, 'floodlights'], [T.REFL, 'reflections'], [17.8, 'hold'], [T.FADE, 'fade']];
+  const PHASES = [[0, 'sky', '天空'], [T.FAR, 'peninsula', '半島'], [T.HS, 'hagia sophia', '聖索菲亞'], [T.BM, 'blue mosque', '藍色清真寺'],
+    [T.GAL, 'galata', '加拉達塔'], [T.BRIDGE, 'bridge', '大橋'], [T.FLOOD, 'floodlights', '投光燈'], [T.REFL, 'reflections', '倒影'],
+    [17.8, 'hold', '停留'], [T.FADE, 'fade', '淡出']];
   const TITLE_A = 'ISTANBUL', TITLE_B = ' AT NIGHT';
   const TA_STEP = 0.14, TB_START = T.TITLE + 1.5, TB_STEP = 0.11;
 
@@ -155,81 +156,108 @@
     return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
   }
 
-  // ---------- Characters & colours ----------
-  const CH = [];
-  const ci = s => { let i = CH.indexOf(s); if (i < 0) { CH.push(s); i = CH.length - 1; } return i; };
-  const C_SP = ci(' '); // occluder: hides what is behind, never drawn
-  const C_SL = ci('/'), C_BS = ci('\\'), C_BAR = ci('|'), C_HASH = ci('#'), C_EQ = ci('='),
-        C_US = ci('_'), C_DASH = ci('-'), C_DOT = ci('.'), C_STAR = ci('*'), C_PLUS = ci('+'), C_o = ci('o'),
-        C_COLON = ci(':'), C_LB = ci('['), C_RB = ci(']'), C_CARET = ci('^'), C_AT = ci('@'), C_TILDE = ci('~'),
-        C_i = ci('i'), C_v = ci('v'), C_LP = ci('('), C_RP = ci(')'), C_Q = ci("'"), C_n = ci('n');
-  const SCR = [...'01#$%&*+=?@<>/\\:;'].map(ci);   // scrambled glyphs a cell shows before it resolves
-  const STAR_G = [C_DOT, C_DOT, C_Q, C_PLUS, C_DOT, C_STAR];
+  // ---------- Sky / water texture: tileable value-noise fbm ----------
+  const CNX = 256, CNY = 64;
+  const NOISE = new Float32Array(CNX * CNY);
+  (function buildNoise() {
+    const r = mulberry32(1453);
+    let amp = 1, tot = 0;
+    for (let o = 0; o < 5; o++) {
+      const gx = 6 << o, gy = Math.min(3 << o, 32);
+      const lat = new Float32Array(gx * gy);
+      for (let i = 0; i < lat.length; i++) lat[i] = r();
+      for (let y = 0; y < CNY; y++) {
+        const fy = y / CNY * gy, y0 = fy | 0, ty = smooth(fy - y0), y1 = (y0 + 1) % gy;
+        for (let x = 0; x < CNX; x++) {
+          const fx = x / CNX * gx, x0 = fx | 0, tx = smooth(fx - x0), x1 = (x0 + 1) % gx;
+          const a = lat[y0 * gx + x0], b = lat[y0 * gx + x1], c = lat[y1 * gx + x0], d = lat[y1 * gx + x1];
+          NOISE[y * CNX + x] += amp * (a + (b - a) * tx + (c - a + (a - b - c + d) * tx) * ty);
+        }
+      }
+      tot += amp; amp *= 0.5;
+    }
+    let lo = 1e9, hi = -1e9;
+    for (let i = 0; i < NOISE.length; i++) { const v = NOISE[i] / tot; NOISE[i] = v; if (v < lo) lo = v; if (v > hi) hi = v; }
+    for (let i = 0; i < NOISE.length; i++) NOISE[i] = (NOISE[i] - lo) / (hi - lo);
+  })();
+  function noise(u, v) {
+    u = (u - Math.floor(u)) * CNX; v = (v - Math.floor(v)) * CNY;
+    const x0 = u | 0, y0 = v | 0, fx = u - x0, fy = v - y0;
+    const x1 = (x0 + 1) & (CNX - 1), y1 = (y0 + 1) & (CNY - 1), r0 = y0 * CNX, r1 = y1 * CNX;
+    const a = NOISE[r0 + x0], b = NOISE[r0 + x1], c = NOISE[r1 + x0], d = NOISE[r1 + x1];
+    return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
+  }
 
-  const LEVELS = 16;
-  const PAL = [];
-  const pal = (r, g, b) => { PAL.push([r, g, b]); return PAL.length - 1; };
+  // ---------- Glyphs ----------
+  const CH = [' '];
+  const ci = s => { let i = CH.indexOf(s); if (i < 0) { CH.push(s); i = CH.length - 1; } return i; };
+  const set = s => Uint8Array.from([...s].map(ci));
+  const G_WATER = set('_-~=~-.~');
+  const G_RES = set('01#%&*+=?/\\$@x');
+  const C = {};
+  for (const s of '.:-_=~+*^/\\|#()[]<>HnoiOv0@\'`,!%') C[s] = ci(s);
+
+  // ---------- Colours [r, g, b] ----------
+  const WHITE = [255, 255, 255];
+  const BM = { wall: [236, 186, 116], dome: [220, 172, 116], win: [255, 200, 108], min: [238, 210, 164], cone: [214, 176, 128] };
+  const HS = { wall: [230, 146, 100], dome: [222, 162, 116], win: [255, 180, 92], min: [236, 196, 158], cone: [214, 160, 120] };
+  const GA = { wall: [214, 184, 144], dome: [178, 166, 170], win: [255, 200, 116], ring: [255, 214, 110] };
+  const FM = { wall: [150, 118, 86], dome: [146, 116, 90], win: [220, 170, 110], min: [156, 128, 98], cone: [140, 112, 88] };
+  const ALEM = [255, 222, 140], WASHC = [255, 246, 216], LEAD = [62, 68, 96];
+  const HILL = [44, 50, 86], HILL_E = [92, 100, 146];
+  const CITY_FAR = [54, 56, 92], CITY_NEAR = [44, 40, 62], ROOF = [96, 62, 60];
+  const WIN_WARM = [255, 198, 124], WIN_COOL = [178, 204, 255];
+  const LAMP = [255, 196, 104], PROM = [92, 88, 100], WALLQ = [52, 54, 74];
+  const TOWER = [196, 206, 238], STEEL = [116, 134, 190], DECK = [180, 190, 226], CABLE_OFF = [84, 90, 124], RED = [255, 52, 56], CAR = [255, 238, 210];
+  const FERRY = [236, 240, 252], FERRY_W = [255, 214, 128], FUNNEL = [255, 190, 60], RIP = [170, 214, 255], GULL = [236, 236, 248];
   const hsl = (h, s, l) => {
     const a = s * Math.min(l, 1 - l), f = n => { const k = (n + h / 30) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
     return [f(0) * 255, f(8) * 255, f(4) * 255];
   };
-  const P_WHITE = pal(255, 255, 255), P_SCR = pal(150, 220, 255), P_STAR = pal(200, 208, 255);
-  const P_MOON = pal(255, 226, 150), P_MOON_D = pal(110, 116, 170);
-  const P_HILL = pal(66, 80, 140), P_FARM = pal(120, 126, 180), P_FAR_LIT = pal(255, 190, 120);
-  const P_DIM = pal(96, 108, 168), P_DIM_W = pal(120, 120, 160);           // landmarks before the floodlights
-  const P_BM_W = pal(236, 186, 108), P_BM_D = pal(255, 222, 158), P_BM_E = pal(255, 236, 196), P_BM_WIN = pal(255, 168, 70);
-  const P_HS_W = pal(236, 146, 98), P_HS_D = pal(255, 196, 128), P_HS_E = pal(255, 214, 170), P_HS_WIN = pal(255, 150, 70);
-  const P_GAL = pal(222, 196, 160), P_GAL_E = pal(246, 226, 192), P_GAL_CAP = pal(150, 172, 226), P_GAL_WIN = pal(255, 180, 90);
-  const P_GAL_RING = pal(255, 214, 110), P_WASH = pal(255, 246, 216), P_TIP = pal(255, 238, 190);
-  const P_BLD = pal(84, 100, 164), P_WOFF = pal(66, 80, 136);
-  const P_WIN = [pal(255, 198, 110), pal(255, 230, 186), pal(255, 172, 92), pal(200, 210, 255)];
-  const RB = [];
-  for (let k = 0; k < 12; k++) RB.push(pal(...hsl(k * 30, 1, 0.62)));
-  const P_LAMP = pal(255, 196, 100), P_WATER = pal(62, 96, 180), P_RIP = pal(170, 214, 255);
-  const P_TOWER = pal(196, 206, 238), P_STEEL = pal(116, 134, 190), P_DECK = pal(190, 200, 236), P_CABLE_OFF = pal(116, 124, 160);
-  const P_RED = pal(255, 52, 56), P_CAR = pal(255, 238, 210);
-  const P_FERRY = pal(236, 240, 252), P_FERRY_W = pal(255, 214, 128), P_FUNNEL = pal(255, 190, 60);
-  const P_GULL = pal(236, 236, 248);
+  const RBC = [];
+  for (let k = 0; k < 12; k++) RBC.push(hsl(k * 30, 1, 0.62));
+  const sc = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+  const mixc = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 
-  // Colour strings cached per (palette entry, brightness level).
-  const NCOLOR = PAL.length * LEVELS;
-  const COLSTR = new Array(NCOLOR);
-  PAL.forEach(([r, g, b], p) => {
-    for (let l = 0; l < LEVELS; l++) {
-      // Top levels overshoot 1 and wash toward white, so lit characters read as glowing.
-      const m = 0.18 + 1.12 * l / (LEVELS - 1), w = Math.max(0, m - 1) * 170;
-      const lift = v => Math.min(255, v * m + w) | 0;
-      COLSTR[p * LEVELS + l] = `rgb(${lift(r)},${lift(g)},${lift(b)})`;
-    }
-  });
+  // Colour keys: 5 bits per channel, so fillStyle changes once per quantised colour.
+  const NKEY = 32768;
+  const COLSTR = new Array(NKEY);
+  const colStr = k => COLSTR[k] || (COLSTR[k] = `rgb(${(k >> 10) * 8 + 4},${((k >> 5) & 31) * 8 + 4},${(k & 31) * 8 + 4})`);
+  const counts = new Uint32Array(NKEY);
 
   // ---------- Canvas, grid, layout ----------
   const canvas = document.getElementById('c');
   const ctx = canvas.getContext('2d');
   const hudEl = document.getElementById('hud');
   const hintEl = document.getElementById('hint');
+  const back = document.createElement('canvas'), bctx = back.getContext('2d', { willReadFrequently: true });
+  const emis = document.createElement('canvas'), ectx = emis.getContext('2d', { willReadFrequently: true });
+  const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
+  const halo = document.createElement('canvas'), hctx = halo.getContext('2d');
+  let bImg = null, eImg = null;
 
-  let W = 0, H = 0, fs = 10, cw = 6, ch = 11, cols = 0, rows = 0, hr = 0, yH = 0, yG = 0, Dm = 40, mh = 1;
-  let cellFont = '', bgGrad = null;
-  let stampA, cchar, ccol, ckind, clb, touched, order, nT = 0, stamp = 0;
-  const counts = new Uint32Array(NCOLOR);
+  let W = 0, H = 0, fs = 9, cw = 5, ch = 10, cols = 0, rows = 0, n = 0, hr = 0, yH = 0, rb = 0, port = false;
+  let Sw = 0, sx0 = 0, cellFont = '';
+  let CR, CG, CB, CK, EMI, LAY, HSH, keys, order;
   let needResize = true, dirty = true;
   let moonX = 0, moonY = 0, moonR = 0;
-  // Landmark geometry for hit tests: [Hagia Sophia, Blue Mosque]
+  const U = u => sx0 + u * Sw;            // stage fraction -> px
+  const colU = u => Math.round(U(u) / cw);
+  const uOf = c => ((c + 0.5) * cw - sx0) / Sw;
+
+  // Landmark geometry for hit tests: [Hagia Sophia, Blue Mosque] { kc, half, domeTop, mins, L }
   const GEO = [null, null];
-  let kcG = 0, gwG = 2, tipG = 0;                         // Galata Tower
-  let BRF = [0.745, 0.975], bL = 0, bR = 0, aL = 0, aR = 0, rDk = 0, rBT = 0;   // Bosphorus Bridge
+  let kcG = 0, gwG = 2, tipG = 0, baseG = 0, lG = 1;                         // Galata Tower
+  let bL = 0, bR = 0, aL = 0, aR = 0, rDk = 0, rBT = 0;                       // Bosphorus Bridge
   let laneTop = 0, laneBot = 0, titleY = 0, titleF = 30;
-  // Sprites: every static cell of the scene, with its build time and colour group.
-  let nS = 0, sC, sR, sCh, sP, sB, sT0, sL, sG, sY, sX, sF;
-  let nSolid = 0;        // sprites that count toward "built"
-  let stars = [];
+  let floorH = null;                                                           // far-city minimum height per column
+  // Sprites: every static cell of the scene, with its lit colour, build time and light group.
+  let nS = 0, sC, sR, sCh, sRr, sGg, sBb, sE, sGrp, sT0, sOn, sL, sX, sY, sF;
   const MAXCAR = 12, carX = new Float32Array(MAXCAR), carV = new Float32Array(MAXCAR);
   let nCar = 0;
 
-  const G_STATIC = 0, G_WIN = 1, G_MOSQ = 2, G_CABLE = 3, G_LAMP = 4, G_BEACON = 5;
-  const F_HALO = 1, F_EDGE = 2, F_WIN = 4, F_TIP = 8, F_BALC = 16, F_DOME = 32, F_RING = 64, F_CAP = 128;
-  const F_HANG = 2;   // G_CABLE: a hanger rather than the main cable
+  const G_STATIC = 0, G_WIN = 1, G_MOSQ = 2, G_CABLE = 3, G_LAMP = 4, G_BEACON = 5, G_HILL = 6, G_PROM = 7;
+  const F_EDGE = 1, F_WIN = 2, F_TIP = 4, F_BALC = 8, F_DOME = 16, F_RING = 32, F_CAP = 64, F_HANG = 128;
 
   function resize() {
     needResize = false;
@@ -240,89 +268,103 @@
     canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    fs = clamp(Math.round(Math.min(W, H) / 90), 7, 13);
+    fs = clamp(Math.round(Math.min(W, H * 1.2) / 116), W < 500 ? 6 : 7, 11);   // phones: finer cells so the minarets stay slender
     cellFont = `${fs}px ${MONO}`;
     ctx.font = cellFont;
     cw = ctx.measureText('M').width || fs * 0.6;
     ch = Math.round(fs * 1.15);
     cols = Math.ceil(W / cw);
     rows = Math.ceil(H / ch);
-    hr = Math.round(H * 0.64 / ch);
+    n = cols * rows;
+    port = W / H < 0.9;
+    hr = Math.round(H * (port ? 0.66 : 0.645) / ch);
     yH = hr * ch;
-    yG = (hr - 2) * ch;   // ground line the landmarks stand on (the shore houses cover their feet)
-    const n = cols * rows;
-    stampA = new Uint32Array(n);
-    cchar = new Uint8Array(n); ccol = new Uint16Array(n); ckind = new Uint8Array(n); clb = new Float32Array(n);
-    touched = new Int32Array(n); order = new Int32Array(n); stamp = 0;
+    rb = hr - 3;
+    Sw = Math.min(W, H * 1.75);
+    sx0 = (W - Sw) / 2;
+
+    CR = new Float32Array(n); CG = new Float32Array(n); CB = new Float32Array(n);
+    CK = new Uint8Array(n); EMI = new Uint8Array(n); LAY = new Uint8Array(n);
+    keys = new Uint16Array(n); order = new Int32Array(n);
+    HSH = new Uint8Array(n);
+    const r = mulberry32(77);
+    for (let i = 0; i < n; i++) HSH[i] = (r() * 256) | 0;
+    back.width = cols; back.height = rows; bImg = bctx.createImageData(cols, rows);
+    emis.width = cols; emis.height = rows; eImg = ectx.createImageData(cols, rows);
+    glow.width = cols; glow.height = rows; halo.width = cols; halo.height = rows;
 
     titleF = Math.round(clamp(Math.min(W * 0.08, H * 0.062), 20, 60));
     titleY = yH + (H - yH) * 0.68;
     laneTop = hr + 3;
     laneBot = Math.max(laneTop + 2, Math.floor((titleY - titleF * 0.8) / ch) - 2);
 
-    bgGrad = ctx.createLinearGradient(0, 0, 0, H);
-    bgGrad.addColorStop(0, '#030617');
-    bgGrad.addColorStop(0.42, '#080d2a');
-    bgGrad.addColorStop(0.61, '#1c1a3c');   // warm city glow over the peninsula
-    bgGrad.addColorStop(0.65, '#0a0f2a');
-    bgGrad.addColorStop(1, '#03050f');
-
-    makeHalos();
     buildScene();
     dirty = true;
   }
 
-  // Boundary character from how far the edge moves sideways per row going up.
-  function edgeChar(delta, s) {
-    const a = Math.abs(delta);
-    if (a > 1.9) return C_US;
-    if (s === 0 || a < 0.35) return C_BAR;
-    return s * delta > 0 ? C_SL : C_BS;
-  }
-
   // ---------- Scene construction ----------
   let A = null;
-  function add(L, col, row, chr, p, b, t0, g, y, x, f) {
-    if (col < -4 || col >= cols + 4 || row < 0 || row >= rows) return;
-    A.c.push(col); A.r.push(row); A.ch.push(chr); A.p.push(p); A.b.push(b); A.t0.push(t0);
-    A.l.push(L); A.g.push(g || 0); A.y.push(y || 0); A.x.push(x || 0); A.f.push(f || 0);
+  function add(L, c, r, g, rgb, e, grp, t0, on, x, y, f) {
+    if (c < -8 || c >= cols + 8 || r < 0 || r >= hr) return;
+    A.c.push(c); A.r.push(r); A.g.push(g); A.R.push(rgb[0]); A.G.push(rgb[1]); A.B.push(rgb[2]); A.e.push(e || 0);
+    A.grp.push(grp); A.t0.push(t0); A.on.push(on || 0); A.l.push(L); A.x.push(x || 0); A.y.push(y || 0); A.f.push(f || 0);
   }
 
-  function buildScene() {
-    A = { c: [], r: [], ch: [], p: [], b: [], t0: [], l: [], g: [], y: [], x: [], f: [] };
-    const wide = W / H > 1.2;
-    Dm = Math.min(yH * 0.095, W * (wide ? 0.042 : 0.072));
-    mh = wide ? 1 : 1.3;    // portrait screens: taller minarets to fill the sky
-    BRF = wide ? [0.745, 0.975] : [0.82, 1.22];
-    moonX = W * (wide ? 0.86 : 0.8); moonY = H * (wide ? 0.17 : 0.13);
-    moonR = Math.max(ch * 2.2, Math.min(W, H) * 0.05);
+  let LY = null, sBM = 5, kq = 1;
+  const KB = 30;   // portrait screens squeeze the Blue Mosque's courtyard (beyond 30 m) sideways
+  const sq = X => { const a = Math.abs(X); return a <= KB ? X : Math.sign(X) * (KB + (a - KB) * kq); };
+  const unsq = X => { const a = Math.abs(X); return a <= KB ? X : Math.sign(X) * (KB + (a - KB) / kq); };
 
-    buildMoon();
-    buildHills(wide);
-    buildBridge(wide);
-    buildHagiaSophia(cols * (wide ? 0.17 : 0.13), wide ? 0.9 : 0.78);
-    buildBlueMosque(cols * (wide ? 0.42 : 0.55));
-    buildGalata(cols * (wide ? 0.635 : 0.905));
+  function buildScene() {
+    A = { c: [], r: [], g: [], R: [], G: [], B: [], e: [], grp: [], t0: [], on: [], l: [], x: [], y: [], f: [] };
+    const liftR = f => Math.max(2, Math.round(H * f / ch));
+    if (!port) {
+      sBM = Math.min(0.5 * H / 69, 0.235 * Sw / 50);
+      kq = 1;
+      LY = { hs: { u: 0.125, k: 0.64, lift: 0, L: 1 }, bm: { u: 0.5 }, gal: { u: 0.78, k: 0.66, lift: liftR(0.035), L: 1 },
+        br: [0.855, 0.99], brLift: 0, far: null };
+      moonX = U(0.9); moonY = H * 0.13;
+    } else {
+      kq = 0.35;
+      sBM = Math.min(0.42 * H / 69, 0.46 * Sw / (32 + 19 * kq));
+      LY = { hs: { u: 0.27, k: 0.42, lift: liftR(0.13), L: 0 }, bm: { u: 0.5 }, gal: { u: 0.75, k: 0.46, lift: liftR(0.1), L: 0 },
+        br: [0.91, 1.35], brLift: liftR(0.1), far: null };
+      moonX = U(0.82); moonY = H * 0.08;
+    }
+    moonR = Math.max(ch * 2.2, Math.min(W, H) * (port ? 0.06 : 0.05));
+
+    // Minimum far-city height under lifted landmarks (so nothing floats).
+    floorH = new Int16Array(cols + 20);
+    const raise = (u, halfPx, lift) => {
+      const kc = colU(u), hw = Math.max(3, halfPx / cw);
+      for (let c = Math.floor(kc - hw * 1.6); c <= kc + hw * 1.6; c++) {
+        const d = Math.abs(c - kc) / hw, h = d <= 1 ? lift + 1 : Math.round((lift + 1) * (1 - (d - 1) / 0.6));
+        if (c + 8 >= 0 && c + 8 < floorH.length) floorH[c + 8] = Math.max(floorH[c + 8], h);
+      }
+    };
+    if (LY.far) raise(LY.far.u, 34 * LY.far.k * sBM, LY.far.lift);
+    if (LY.hs.lift) raise(LY.hs.u, 30 * LY.hs.k * sBM, LY.hs.lift);
+    if (LY.gal.lift && port) raise(LY.gal.u, 12 * LY.gal.k * sBM, LY.gal.lift);
+
+    buildHills();
+    buildFarCity();
+    if (LY.far) buildFarMosque();
+    buildBridge();
+    if (LY.hs.L === 0) buildHagiaSophia();
+    if (LY.gal.L === 0) buildGalata();
+    buildBlueMosque();
+    if (LY.hs.L === 1) buildHagiaSophia();
+    if (LY.gal.L === 1) buildGalata();
     buildHouses();
-    buildShore();
+    buildQuay();
 
     nS = A.c.length;
-    sC = Int16Array.from(A.c); sR = Int16Array.from(A.r); sCh = Uint8Array.from(A.ch); sP = Uint16Array.from(A.p);
-    sB = Float32Array.from(A.b); sT0 = Float32Array.from(A.t0); sL = Uint8Array.from(A.l); sG = Uint8Array.from(A.g);
-    sY = Float32Array.from(A.y); sX = Int16Array.from(A.x); sF = Uint8Array.from(A.f);
-    nSolid = 0;
-    for (let i = 0; i < nS; i++) if (sCh[i] !== C_SP) nSolid++;
+    sC = Int16Array.from(A.c); sR = Int16Array.from(A.r); sCh = Uint8Array.from(A.g);
+    sRr = Float32Array.from(A.R); sGg = Float32Array.from(A.G); sBb = Float32Array.from(A.B); sE = Uint8Array.from(A.e.map(v => clamp(v, 0, 255)));
+    sGrp = Uint8Array.from(A.grp); sT0 = Float32Array.from(A.t0); sOn = Float32Array.from(A.on); sL = Uint8Array.from(A.l);
+    sX = Float32Array.from(A.x); sY = Float32Array.from(A.y); sF = Uint8Array.from(A.f);
     A = null;
 
-    // Stars only in open sky, well above the skyline.
-    const r2 = mulberry32(1453);
-    stars = [];
-    const ns = Math.round(cols * hr * 0.012);
-    for (let i = 0; i < ns; i++) {
-      const c = (r2() * cols) | 0, r = (r2() * (hr * 0.6)) | 0;
-      if (Math.hypot((c + 0.5) * cw - moonX, (r + 0.5) * ch - moonY) < moonR * 1.6) continue;
-      stars.push({ c, r, g: STAR_G[(r2() * STAR_G.length) | 0], ph: r2() * 6.283, sp: 0.5 + r2() * 1.8, b: 0.3 + 0.5 * r2() });
-    }
     // Car lights on the bridge deck.
     const rc = mulberry32(5);
     nCar = Math.min(MAXCAR, Math.max(3, Math.round((aR - aL) / 9)));
@@ -335,322 +377,436 @@
     for (let i = 0; i < 6; i++) {
       const g = GEO[i % 2];
       gulls.push({ cx: (g.kc + (rg() - 0.5) * g.half) * cw, cy: (g.domeTop - 3 - rg() * 5) * ch,
-        rx: (3 + rg() * 6) * cw, ry: (1 + rg() * 2) * ch, w: (0.25 + 0.3 * rg()) * (rg() < 0.5 ? -1 : 1), ph: rg() * 6.283 });
+        rx: (3 + rg() * 6) * cw, ry: (1 + rg() * 2) * ch, w: (0.25 + 0.3 * rg()) * (rg() < 0.5 ? -1 : 1), ph: rg() * 6.283, L: g.L });
     }
   }
 
-  // Crescent moon: lit '@'/'o' rim, faint earthshine dots on the dark side.
-  function buildMoon() {
-    const c0 = Math.floor((moonX - moonR) / cw) - 1, c1 = Math.ceil((moonX + moonR) / cw) + 1;
-    const r0 = Math.floor((moonY - moonR) / ch) - 1, r1 = Math.ceil((moonY + moonR) / ch) + 1;
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
-      const dx = (c + 0.5) * cw - moonX, dy = (r + 0.5) * ch - moonY, d = Math.hypot(dx, dy);
-      if (d > moonR) continue;
-      const q = d / moonR;
-      const shadow = Math.hypot(dx + moonR * 0.5, dy + moonR * 0.22) < moonR * 0.86;
-      const t0 = T.MOON + q * 0.8 + hash2(c, r) * 0.15;
-      if (shadow) add(0, c, r, (c + r) % 2 ? C_DOT : C_SP, P_MOON_D, 0.18, t0, G_STATIC);
-      else add(0, c, r, q > 0.84 ? C_o : C_AT, P_MOON, 0.78 + 0.2 * (1 - q), t0, G_STATIC);
-    }
-  }
-
-  // Row span of a part from height h0 to h1 (px above the ground line): rows whose centres lie in [h0, h1).
-  function span(h0, h1) {
-    let rBot = Math.floor((yG - h0) / ch - 0.5), rTop = Math.floor((yG - h1) / ch - 0.5) + 1;
-    rBot = Math.min(rBot, hr - 1);
-    if (rTop > rBot) rTop = rBot;
-    return [rTop, rBot];
-  }
-
-  // Drawing context for the shared architecture helpers: emit(col, row, chr, role, b, flags).
-  // Roles: 0 wall, 1 dome, 2 edge, 3 window, 4 tip.
-  let emit = null;
-
-  // Wall block from col c0 to c1, up to height hTop. opts: win (arched windows), arcade (row of little domes on top).
-  function wall(c0, c1, hTop, o) {
-    c0 = Math.round(c0); c1 = Math.round(c1);
-    const [r0, r1] = span(-ch * 3, hTop);
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
-      const side = c === c0 || c === c1;
-      if (r === r0) {
-        if (o.arcade) emit(c, r, (c - c0) % 2 ? C_n : C_US, 1, 0.75, F_DOME);
-        else emit(c, r, side ? C_DOT : C_EQ, 2, 0.8, F_EDGE);
-        continue;
-      }
-      if (side) { emit(c, r, C_BAR, 2, 0.72, F_EDGE); continue; }
-      if (o.win && (c - c0) % 2 === 1 && (r - r0) % 2 === 1 && c < c1 - 0) { emit(c, r, C_n, 3, 0.8, F_WIN); continue; }
-      const h = hash2(c * 7 + 3, r);
-      emit(c, r, h < 0.18 ? C_COLON : h < 0.4 ? C_DOT : C_SP, 0, 0.36, 0);
-    }
-  }
-
-  // Dome springing at height hS: half-width hw px, height hh px. opts: finial.
-  function dome(cxC, hS, hw, hh, o) {
-    const kc = Math.round(cxC), hwC = hw / cw;
-    const [rTop0, rBot] = span(hS, hS + hh);
-    const nR = Math.max(o.min || 1, rBot - rTop0 + 1), rTop = rBot - nR + 1;
-    const wOf = k => hwC * Math.sqrt(Math.max(0, 1 - Math.pow((k + 0.35) / nR, 2)));
-    for (let k = 0; k < nR; k++) {
-      const r = rBot - k, w = wOf(k), wk = Math.max(0, Math.round(w));
-      const wa = k < nR - 1 ? Math.round(wOf(k + 1)) : -1, delta = w - (k < nR - 1 ? wOf(k + 1) : 0);
-      for (let d = -wk; d <= wk; d++) {
-        const ad = Math.abs(d), c = kc + d;
-        if (nR === 1) { emit(c, r, wk === 0 ? C_n : ad === wk ? (d < 0 ? C_SL : C_BS) : C_DASH, 1, 0.85, F_EDGE | F_DOME); continue; }
-        if (k === nR - 1) { emit(c, r, C_US, 1, 0.85, F_EDGE | F_DOME); continue; }
-        if (ad > wa) {
-          let chr;
-          if (ad === wk) chr = delta < 0.45 ? (d < 0 ? C_LP : C_RP) : delta > 1.6 ? C_DOT : (d < 0 ? C_SL : C_BS);
-          else chr = C_DASH;
-          emit(c, r, chr, 1, 0.88, F_EDGE | F_DOME);
+  // ---------- Background: hills, far city, distant mosque ----------
+  // Low, broad, hazy hills of the old city behind everything: a calm ':' fill with scattered lights.
+  function buildHills() {
+    const Hm = H * (port ? 0.2 : 0.17);
+    const top = c => rb + 0.5 - Hm * (0.42 + 0.38 * vnoise(c * 0.022, 1.7) + 0.12 * vnoise(c * 0.07, 4.1)) / ch;
+    for (let c = -7; c < cols + 8; c++) {
+      const yf = top(c), t0 = T.FAR + clamp(c / cols, 0, 1) * 1.2;
+      const r0 = Math.round(yf);
+      const sl = top(c + 1) - top(c - 1);
+      for (let r = r0; r <= rb; r++) {
+        const tj = t0 + hash2(c, r) * 0.2 + (r - r0) * 0.012;
+        if (r === r0) {
+          const rf = yf - (r0 - 0.5);
+          const g = Math.abs(sl) > 0.7 ? (sl < 0 ? C['/'] : C['\\']) : rf < 0.4 ? C["'"] : rf > 0.66 ? C['.'] : C['-'];
+          add(0, c, r, g, HILL_E, 0, G_HILL, tj);
           continue;
         }
-        const h = hash2(c * 5, r * 3 + 1);
-        emit(c, r, d % 3 === 0 ? C_COLON : h < 0.35 ? C_DOT : C_SP, 1, 0.5, F_DOME);
+        const d = r - r0, rim = Math.exp(-d / 2.5), glowB = Math.exp(-(rb - r) / 5);
+        const k = 0.8 + 0.3 * vnoise(c * 0.2, r * 0.3) + 0.3 * rim;
+        const col = mixc(sc(HILL, k), [84, 62, 76], 0.5 * glowB);
+        if (d > 1 && hash2(c * 7, r * 3) < 0.03) { add(0, c, r, C['.'], WIN_WARM, 50, G_WIN, tj, T.FAR + 0.8 + hash2(c, r) * 2, 0, hash2(r, c)); continue; }
+        add(0, c, r, C[':'], col, 0, G_HILL, tj);
       }
     }
-    if (o.finial) {
-      emit(kc, rTop - 1, C_BAR, 4, 0.7, F_EDGE);
-      emit(kc, rTop - 2, C_DOT, 4, 0.95, F_TIP);
-    }
-    return rTop;
   }
 
-  // Drum under a dome: a ring of arched windows between heights h0 and h1.
-  function drum(cxC, h0, h1, hw) {
-    const kc = Math.round(cxC), wk = Math.max(1, Math.round(hw / cw));
-    const [r0, r1] = span(h0, h1);
-    for (let r = r0; r <= r1; r++) for (let d = -wk; d <= wk; d++) {
-      if (Math.abs(d) === wk) emit(kc + d, r, C_BAR, 2, 0.75, F_EDGE);
-      else emit(kc + d, r, (d & 1) ? C_n : C_BAR, (d & 1) ? 3 : 0, (d & 1) ? 0.8 : 0.45, (d & 1) ? F_WIN : 0);
-    }
-  }
-
-  // Slender minaret: a one-column shaft, balconies (fractions of its height) and a pencil cap.
-  function minaret(cxC, hTop, balc) {
-    const kc = Math.round(cxC);
-    const [r0, r1] = span(-ch * 3, hTop);
-    const bRows = balc.map(f => span(hTop * f, hTop * f + 1)[1]);
-    for (let r = r0; r <= r1; r++) {
-      const k = r - r0;
-      if (k === 0) { emit(kc, r, C_DOT, 4, 0.95, F_TIP); continue; }
-      if (k === 1) { emit(kc, r, C_BAR, 4, 0.6, F_EDGE); continue; }
-      if (k === 2) { emit(kc, r, C_CARET, 2, 0.85, F_EDGE); continue; }
-      if (bRows.includes(r)) {
-        emit(kc - 1, r, C_DASH, 2, 0.8, F_BALC); emit(kc, r, C_EQ, 2, 0.9, F_BALC); emit(kc + 1, r, C_DASH, 2, 0.8, F_BALC);
-        continue;
+  // The far city: a hazy continuous band of blocks with filled walls and lit windows.
+  function buildFarCity() {
+    const rnd = mulberry32(31);
+    const tt = (x, y) => T.FAR + 0.3 + clamp(x / cols, 0, 1) * 1.4 + clamp((rb - y) / 30, 0, 1) * 0.3 + hash2(x, y) * 0.08;
+    for (let c = -8; c < cols + 8;) {
+      const w = 3 + ((rnd() * 6) | 0);
+      let h = Math.max(3, Math.round(H * (rnd() < 0.15 ? 0.07 + 0.03 * rnd() : 0.035 + 0.04 * rnd()) / ch));
+      for (let x = c; x < c + w; x++) h = Math.max(h, floorH[clamp(x + 8, 0, floorH.length - 1)]);
+      const top = rb - h + 1, tone = 0.85 + 0.3 * rnd();
+      for (let x = c; x < c + w; x++) for (let y = top; y <= rb; y++) {
+        const t0 = tt(x, y);
+        const base = sc(CITY_FAR, tone * (0.82 + 0.35 * (y - top) / h));
+        const edge = x === c || x === c + w - 1;
+        if (y === top) add(0, x, y, edge ? C['.'] : C['_'], sc(base, 1.25), 0, G_STATIC, t0);
+        else if (edge) add(0, x, y, C['|'], base, 0, G_STATIC, t0);
+        else if ((x - c) % 2 === 1 && (y - top) % 2 === 0) {
+          const lit = rnd() < 0.5;
+          add(0, x, y, C['#'], rnd() < 0.2 ? WIN_COOL : WIN_WARM, lit ? 70 : 0, G_WIN, t0, lit ? T.FAR + 0.8 + rnd() * 2.4 : 1e9, 0, rnd());
+        } else add(0, x, y, C['#'], sc(base, 0.62 * (x - c < w / 2 ? 1.12 : 0.85)), 0, G_STATIC, t0);
       }
-      emit(kc, r, C_BAR, 2, 0.75, F_EDGE);
+      c += w + (rnd() < 0.1 ? 1 : 0);
     }
-    return { c: kc, top: r0 };
   }
 
-  // Landmarks: emit into layer 1 with the floodlight group, palette by role, build time by height.
-  function landmark(id, t0, dur, Htot, palR) {
-    emit = (c, r, chr, role, b, f) => {
-      const y = clamp((yG - (r + 0.5) * ch) / Htot, 0, 1);
-      add(1, c, r, chr, palR[role], b, t0 + y * dur * 0.97 + hash2(c + 31 * id, r) * 0.1, G_MOSQ, y, id, f);
+  // ---------- Landmark rasteriser ----------
+  // A landmark is a metric part function part(X, Y) -> material (0 = empty); every cell is sampled 4x4 so the
+  // silhouette follows the true shape: full cells take the material's fill glyph, partial cells an edge glyph.
+  let SU = 0, SV = 0, PID = 0;   // normalised dome coordinates and element id of the last hit
+  const SUB = [0.125, 0.375, 0.625, 0.875], PIDS = new Int16Array(16);
+  const M_WALL = 1, M_WALLW = 2, M_CORN = 3, M_DOME = 4, M_DRUM = 5, M_DRUMW = 6, M_TUR = 7, M_ARCW = 8, M_SDOME = 9,
+        M_BUTT = 10, M_RING = 11, M_CAP = 12, M_GWALL = 13;
+  const curved = m => m === M_DOME || m === M_SDOME || m === M_CAP || m === M_GWALL;
+  function edgeG(cov, mx, my, cur) {
+    const ax = Math.abs(mx), ay = Math.abs(my);
+    if (ax < 0.45 * ay) return my > 0 ? (cov < 0.4 ? C['_'] : C['-']) : C['-'];
+    if (ay < 0.45 * ax) return cur ? (mx > 0 ? C['('] : C[')']) : C['|'];
+    return (mx > 0) === (my > 0) ? C['/'] : C['\\'];
+  }
+  function raster(cx, base, s, xr, ytop, part, emit) {
+    const c0 = Math.floor((cx - xr * s) / cw) - 1, c1 = Math.ceil((cx + xr * s) / cw) + 1;
+    const r0 = Math.max(0, Math.floor((base - ytop * s) / ch) - 1), r1 = Math.round(base / ch) - 1;
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      let cov = 0, mx = 0, my = 0, hit = 0, hp = 0;
+      for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+        const p = part(((c + SUB[a]) * cw - cx) / s, (base - (r + SUB[b]) * ch) / s);
+        PIDS[a * 4 + b] = p ? PID : -1;
+        if (p) { cov++; mx += SUB[a] - 0.5; my += SUB[b] - 0.5; hit = p; hp = PID; }
+      }
+      if (cov < 4) continue;
+      const X = ((c + 0.5) * cw - cx) / s, Y = (base - (r + 0.5) * ch) / s;
+      let pc = part(X, Y), pid = PID;
+      if (!pc) { pc = hit; pid = hp; part(X, Y); }
+      // Where two elements meet (a semi-dome against the drum, a turret against a dome), the element whose
+      // own coverage is partial gets a rim glyph, so the cascade reads as separate masses.
+      let co = 0, ox = 0, oy = 0;
+      for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) if (PIDS[a * 4 + b] === pid) { co++; ox += SUB[a] - 0.5; oy += SUB[b] - 0.5; }
+      let eg = 0, rim = false;
+      if (cov < 13) eg = edgeG(cov / 16, mx, my, curved(pc));
+      else if (co < 12 && curved(pc)) { eg = edgeG(co / 16, ox, oy, true); rim = true; }
+      emit(c, r, pc, X, Y, eg, rim);
+    }
+  }
+
+  // Floodlit dome shading: lights from below and the front, cool moonlight from the upper right, lead at the crown.
+  function domeCol(u, v, gold) {
+    const q = Math.min(1, u * u + v * v), nz = Math.sqrt(1 - q);
+    const dif = Math.max(0, -0.3 * u - 0.42 * v + 0.86 * nz);
+    const k = clamp(1.25 * dif - 0.22, 0.1, 0.92);
+    const m = Math.max(0, 0.45 * u + 0.55 * v + 0.5 * nz) * 0.2;
+    return [LEAD[0] + (gold[0] - LEAD[0]) * k + 30 * m, LEAD[1] + (gold[1] - LEAD[1]) * k + 34 * m, LEAD[2] + (gold[2] - LEAD[2]) * k + 48 * m];
+  }
+
+  // Emitter shared by the mosques and the tower: colour, glyph and light flags per material.
+  function lmEmitter(L, id, kc, Htot, t0, dur, P) {
+    return (c, r, mat, X, Y, eg, rim) => {
+      const y = clamp(Y / Htot, 0, 1), tt = t0 + y * dur * 0.97 + hash2(c + 31 * id, r) * 0.1;
+      const put1 = (g, col, e, f) => add(L, c, r, g, col, e, G_MOSQ, tt, 0, id, y, f);
+      const nz = hash2(c * 7 + id, r * 3) - 0.5;
+      const lift = 0.44 + 0.32 * (1 - y) + 0.05 * nz;   // floodlights from below
+      switch (mat) {
+        case M_WALL: case M_WALLW: case M_TUR: case M_BUTT: case M_ARCW: case M_DRUM: case M_DRUMW: {
+          const m3 = (((c - kc) % 3) + 3) % 3;
+          const win = !eg && (mat === M_WALLW ? m3 === 1 : mat === M_ARCW ? m3 !== 0 : mat === M_DRUMW ? ((c - kc) & 1) : false);
+          if (win) { put1(C['n'], mat === M_ARCW ? sc(P.win, 0.9) : sc(P.win, 1.06), mat === M_ARCW ? 100 : 150, F_WIN); return; }
+          const side = mat === M_BUTT ? 0.84 : mat === M_TUR ? 0.92 : mat === M_DRUM || mat === M_DRUMW ? 0.95 : 1;
+          put1(eg || C['#'], sc(P.wall, lift * side * (eg ? 1.1 : 1)), 14, eg ? F_EDGE : 0);
+          return;
+        }
+        case M_CORN: put1(eg || C['='], sc(P.wall, lift * 1.14), 30, F_EDGE); return;
+        case M_DOME: case M_SDOME: case M_CAP: {
+          const col = domeCol(SU, SV, P.dome);
+          put1(eg || C['#'], rim || eg ? mixc(col, sc(P.wall, 1.05), 0.55) : col, rim ? 30 : 10, F_DOME | (eg ? F_EDGE : 0) | (mat === M_CAP ? F_CAP : 0));
+          return;
+        }
+        case M_RING: {
+          const ad = Math.abs(c - kc);
+          put1(eg ? (c < kc ? C['['] : C[']']) : (ad & 1) ? C['='] : C['o'], P.ring, 70, F_RING);
+          return;
+        }
+        case M_GWALL: {
+          const u = clamp(X / 8.4, -1, 1), nzc = Math.sqrt(1 - u * u);
+          const dif = 0.46 + 0.6 * Math.max(0, -0.45 * u + 0.86 * nzc);
+          const bands = [11, 21, 31, 41];
+          let band = -1;
+          for (let k = 0; k < 4; k++) if (Math.abs(Y - bands[k]) * sBM * LY.gal.k < ch * 0.5) band = k;
+          const win = !eg && band >= 0 && (c === kc || ((band & 1) && Math.abs(c - kc) === Math.max(2, gwG - 2)));
+          if (win) { put1(C['n'], P.win, 110, F_WIN); return; }
+          put1(eg || C['#'], sc(P.wall, dif * (0.82 + 0.25 * (1 - y)) * (eg ? 1.05 : 1)), 12, eg ? F_EDGE : 0);
+          return;
+        }
+      }
     };
   }
 
-  // Hagia Sophia: a broad, shallow dome on a ring of windows, buttresses, half-domes and four minarets.
-  function buildHagiaSophia(cx, sc) {
-    const D = Dm * sc, X = k => cx + k * D / cw;
-    landmark(0, T.HS, T.HS_DUR, 3.6 * D * mh, [P_HS_W, P_HS_D, P_HS_E, P_HS_WIN, P_TIP]);
-    const mins = [];
-    mins.push(minaret(X(-1.9), 3.15 * D * mh, [0.7]), minaret(X(1.9), 3.15 * D * mh, [0.7]));
-    wall(X(-2.05), X(2.05), 0.9 * D, { win: true });
-    drum(X(0), 1.15 * D, 1.45 * D, 1.05 * D);
-    dome(X(-1.2), 0.9 * D, 0.72 * D, 0.55 * D, { min: 2 });
-    dome(X(1.2), 0.9 * D, 0.72 * D, 0.55 * D, { min: 2 });
-    wall(X(-1.55), X(-1.1), 1.5 * D, {});
-    wall(X(1.1), X(1.55), 1.5 * D, {});
-    const top = dome(X(0), 1.45 * D, 1.18 * D, 0.7 * D, { finial: true, min: 2 });
-    mins.push(minaret(X(-2.35), 3.6 * D * mh, [0.6, 0.78]), minaret(X(2.35), 3.6 * D * mh, [0.6, 0.78]));
-    GEO[0] = { kc: cx, half: 2.1 * D / cw, domeTop: top, mins };
-  }
-
-  // Blue Mosque: cascading domes and half-domes over a windowed body, courtyard arcades and six minarets.
-  function buildBlueMosque(cx) {
-    const D = Dm, X = k => cx + k * D / cw;
-    landmark(1, T.BM, T.BM_DUR, 4.6 * D * mh, [P_BM_W, P_BM_D, P_BM_E, P_BM_WIN, P_TIP]);
-    const mins = [];
-    mins.push(minaret(X(-1.75), 4.35 * D * mh, [0.56, 0.72, 0.86]), minaret(X(1.75), 4.35 * D * mh, [0.56, 0.72, 0.86]));
-    wall(X(-3.55), X(-2.45), 0.5 * D, { arcade: true, win: true });
-    wall(X(2.45), X(3.55), 0.5 * D, { arcade: true, win: true });
-    wall(X(-2.4), X(2.4), 1.0 * D, { win: true });
-    drum(X(0), 1.3 * D, 1.85 * D, 0.95 * D);
-    dome(X(-1.25), 1.0 * D, 0.74 * D, 0.72 * D, { min: 2 });
-    dome(X(1.25), 1.0 * D, 0.74 * D, 0.72 * D, { min: 2 });
-    dome(X(-2.05), 1.0 * D, 0.3 * D, 0.32 * D, { finial: true });
-    dome(X(2.05), 1.0 * D, 0.3 * D, 0.32 * D, { finial: true });
-    const top = dome(X(0), 1.85 * D, 1.0 * D, 0.95 * D, { finial: true, min: 2 });
-    mins.push(minaret(X(-2.55), 4.6 * D * mh, [0.55, 0.71, 0.86]), minaret(X(2.55), 4.6 * D * mh, [0.55, 0.71, 0.86]));
-    mins.push(minaret(X(-3.62), 3.5 * D * mh, [0.64, 0.82]), minaret(X(3.62), 3.5 * D * mh, [0.64, 0.82]));
-    GEO[1] = { kc: cx, half: 3.6 * D / cw, domeTop: top, mins };
-  }
-
-  // Galata Tower: a stone cylinder, a balcony ring of lights, a windowed top storey and a conical cap.
-  function buildGalata(cx) {
-    const D = Dm, kc = Math.round(cx);
-    const gw = Math.max(2, Math.round(0.42 * D / cw));
-    const hBody = 2.5 * D;
-    const nc = Math.max(2, Math.round(0.95 * D / ch));
-    kcG = kc; gwG = gw;
-    const [r0] = span(-ch * 3, hBody);
-    const ringR = r0 - 1, winR = r0 - 2, coneB = r0 - 3;
-    const Htot = yG - (coneB - nc - 1) * ch;
-    landmark(2, T.GAL, T.GAL_DUR, Htot, [P_GAL, P_GAL_CAP, P_GAL_E, P_GAL_WIN, P_TIP]);
-    for (let r = r0; r <= hr - 1; r++) for (let d = -gw; d <= gw; d++) {
-      const ad = Math.abs(d);
-      if (ad === gw) { emit(kc + d, r, d < 0 ? C_LP : C_RP, 2, 0.75, F_EDGE); continue; }
-      if (r === r0) { emit(kc + d, r, C_EQ, 2, 0.8, F_EDGE); continue; }
-      const win = (r - r0) % 3 === 2 && (d === 0 || ((r - r0) % 6 === 5 && ad === gw - 1));
-      if (win) { emit(kc + d, r, C_n, 3, 0.8, F_WIN); continue; }
-      const h = hash2(kc * 3 + d, r);
-      emit(kc + d, r, h < 0.25 ? C_COLON : h < 0.55 ? C_DOT : C_SP, 0, 0.4, 0);
-    }
-    for (let d = -gw - 1; d <= gw + 1; d++) {
-      const ad = Math.abs(d);
-      emit(kc + d, ringR, ad === gw + 1 ? (d < 0 ? C_LB : C_RB) : (d & 1) ? C_EQ : C_o, 2, 0.6, F_RING | (ad === gw + 1 ? 0 : F_EDGE));
-    }
-    for (let d = -gw; d <= gw; d++) {
-      const ad = Math.abs(d);
-      emit(kc + d, winR, ad === gw ? C_BAR : (d & 1) ? C_BAR : C_n, ad === gw ? 2 : (d & 1) ? 0 : 3, 0.75, ad === gw ? F_EDGE : (d & 1) ? 0 : F_WIN);
-    }
-    for (let k = 0; k < nc; k++) {
-      const r = coneB - k, w = Math.round(gw * (1 - k / nc));
-      if (w <= 0) { emit(kc, r, C_CARET, 1, 0.85, F_CAP | F_EDGE); continue; }
-      for (let d = -w; d <= w; d++) {
-        const ad = Math.abs(d);
-        emit(kc + d, r, ad === w ? (d < 0 ? C_SL : C_BS) : (d & 1) ? C_COLON : C_SP, 1, ad === w ? 0.85 : 0.55, F_CAP | (ad === w ? F_EDGE : 0));
+  // A pencil minaret: filled shaft, balconies with lamps, a corbel under each, the lead cone and a gold finial.
+  function minaret(L, id, cx, base, s, Xd, Hm, balc, r0m, P, Htot, t0, dur, dim) {
+    const px = cx + Xd * s, kc = Math.floor(px / cw);
+    const hwPx = Math.max(0.55 * cw, r0m * s * (port ? 0.8 : 1));
+    const cone = Math.max((port ? 1.6 : 2.2) * ch / s, 0.17 * Hm);
+    const rBase = Math.round(base / ch) - 1, rTip = Math.floor((base - Hm * s) / ch);
+    const bRows = balc.map(b => Math.floor((base - b * s) / ch));
+    const k0 = dim || 1;
+    const emitC = (c, r, g, col, e, f) => {
+      const Y = (base - (r + 0.5) * ch) / s, y = clamp(Y / Htot, 0, 1);
+      add(L, c, r, g, col, e, G_MOSQ, t0 + y * dur * 0.97 + hash2(c + 7 * id, r) * 0.08, 0, id, y, f);
+    };
+    for (let r = rTip; r <= rBase; r++) {
+      const Y = (base - (r + 0.5) * ch) / s;
+      const inCone = Y > Hm - cone;
+      let hw = inCone ? hwPx * 1.2 * (Hm - Y) / cone : hwPx * (1 - 0.1 * Y / Hm);
+      const isB = bRows.includes(r), corb = bRows.includes(r - 1);
+      if (isB) hw += Math.max(cw, 1.4 * s);
+      else if (corb) hw += 0.5 * cw;
+      let cA = Math.round((px - hw) / cw), cB = Math.round((px + hw) / cw) - 1;
+      if (cB < cA) cA = cB = kc;
+      for (let c = cA; c <= cB; c++) {
+        const u = clamp(((c + 0.5) * cw - px) / Math.max(hw, cw * 0.5), -1, 1);
+        if (inCone) {
+          const col = mixc(LEAD, P.cone, 0.55 + 0.35 * (1 - (u + 1) / 2));
+          emitC(c, r, cA === cB ? C['^'] : c === cA ? C['/'] : c === cB ? C['\\'] : C['#'], sc(col, k0), 10, F_DOME | F_EDGE);
+        } else if (isB) {
+          emitC(c, r, c === cA ? C['['] : c === cB ? C[']'] : C['='], sc(mixc(P.min, ALEM, 0.5), 1.05 * k0), 90, F_BALC);
+        } else if (corb) {
+          emitC(c, r, c === cA ? C['\\'] : c === cB ? C['/'] : C['#'], sc(P.min, 0.8 * k0), 10, F_EDGE);
+        } else {
+          const dif = 0.55 + 0.45 * Math.max(0, -0.5 * u + 0.85 * Math.sqrt(1 - u * u));
+          const g = cA === cB ? C['|'] : c === cA ? C['['] : c === cB ? C[']'] : C['#'];
+          emitC(c, r, g, sc(P.min, dif * (0.78 + 0.26 * (1 - Y / Hm)) * k0), 14, F_EDGE);
+        }
       }
     }
-    emit(kc, coneB - nc, C_BAR, 4, 0.7, F_CAP);
-    emit(kc, coneB - nc - 1, C_DOT, 4, 0.95, F_TIP);
-    tipG = coneB - nc - 1;
+    emitC(kc, rTip - 1, C['|'], sc(ALEM, k0), 120, F_TIP);
+    emitC(kc, rTip - 2, C['v'], sc(ALEM, k0), 200, F_TIP);
+    return { c: kc, top: rTip - 2 };
+  }
+  function finial(L, id, kc, rTop, n, Htot, t0, k0) {
+    for (let k = 0; k < n; k++) add(L, kc, rTop - k, k === n - 1 ? C['v'] : C['|'], sc(ALEM, k0 || 1), k === n - 1 ? 200 : 120, G_MOSQ, t0, 0, id, 1, F_TIP);
   }
 
-  // Far hills of the peninsula with dotted lights, and two small distant mosques on the skyline.
-  function buildHills(wide) {
-    const inBridge = c => c > aLguess() && c < cols + 4;
-    for (let c = 0; c < cols; c++) {
-      let hh = Math.round((1.5 + 3.5 * vnoise(c * 0.045, 1.7)) * (wide ? 1.1 : 1));
-      if (inBridge(c)) hh = Math.min(hh, 1 + ((c * 7) % 3 === 0 ? 1 : 0));
-      const top = hr - 1 - hh;
-      const t0 = T.FAR + c / cols * 1.4 + hash2(c, 3) * 0.2;
-      for (let y = top; y < hr; y++) {
-        if (y === top) { add(0, c, y, hash2(c, 9) < 0.3 ? C_DOT : C_US, P_HILL, 0.4, t0, G_STATIC); continue; }
-        const h = hash2(c * 5, y);
-        if (h < 0.09) add(0, c, y, C_DOT, P_FAR_LIT, 0.6, t0, G_WIN, 0.3 + h * 30, 1);
-        else add(0, c, y, h < 0.25 ? C_DOT : h < 0.3 ? C_COLON : C_SP, P_HILL, 0.24, t0, G_STATIC);
-      }
+  // ---------- Blue Mosque (metres): the cascade of domes, semi-domes, exedrae and turrets over the prayer hall ----------
+  function bmPart(X, Y) {
+    const ax = Math.abs(X), sg = X < 0 ? -1 : 1;
+    if (Y < 0) return 0;
+    PID = 0;
+    if (Y >= 31) { const u = X / 12.6, v = (Y - 31) / 11; if (u * u + v * v <= 1) { SU = u; SV = v; PID = 1; return M_DOME; } }
+    if (ax <= 12.9 && Y >= 27 && Y < 31) { PID = 2; return Y > 27.8 && Y < 30.4 ? M_DRUMW : M_DRUM; }
+    if (ax >= 12.6 && ax <= 16.0) {
+      PID = 3 + (sg > 0);
+      if (Y >= 22 && Y < 34.5) return Y >= 33.7 ? M_CORN : M_TUR;
+      const u = (ax - 14.3) / 1.9, v = (Y - 34.5) / 3.8;
+      if (Y >= 34.5 && u * u + v * v <= 1) { SU = u * sg; SV = v; return M_SDOME; }
     }
-    const fm = wide ? [0.285, 0.555, 0.04] : [0.66];
-    emit = (c, r, chr, role, b, f) => add(0, c, r, chr, role === 3 ? P_FAR_LIT : P_FARM, b * 0.5, T.FAR + 0.9 + hash2(c, r) * 0.4, G_STATIC, 0, 0, 0);
-    for (const fx of fm) {
-      const D = Dm * 0.45, cx = cols * fx, X = k => cx + k * D / cw;
-      const lift = ch * 2.5;   // stands on the hill
-      const save = yG; yG = (hr - 2) * ch - lift;
-      minaret(X(-1.4), 3.4 * D, [0.7]); minaret(X(1.4), 3.4 * D, [0.7]);
-      wall(X(-1.2), X(1.2), 0.8 * D, { win: true });
-      dome(X(0), 0.8 * D, 0.85 * D, 0.8 * D, { finial: true, min: 2 });
-      yG = save;
+    if (ax > 12.9 && ax <= 25) {
+      const k = (ax - 12.9) / 12.1, top = 22 + 9 * Math.sqrt(Math.max(0, 1 - k * k));
+      if (Y >= 22 && Y <= top) { SU = k * sg * 0.9; SV = (Y - 22) / 9 * 0.9; PID = 5 + (sg > 0); return M_DOME; }
+    }
+    if (ax >= 20.5 && ax <= 29.5) {
+      const u = (ax - 25) / 4.5, v = (Y - 22) / 4.8;
+      if (Y >= 22 && u * u + v * v <= 1) { SU = u * sg; SV = v; PID = 7 + (sg > 0); return M_SDOME; }
+    }
+    if (ax <= 12.9 && Y >= 22 && Y < 27) { PID = 2; return M_DRUM; }
+    if (ax <= 30) {
+      PID = 9;
+      if (Y >= 22) return 0;
+      if (Y >= 20.8) return M_CORN;
+      return (Y > 3.5 && Y < 7.5) || (Y > 10.5 && Y < 14) || (Y > 16 && Y < 19.2) ? M_WALLW : M_WALL;
+    }
+    if (ax <= 47.5) {
+      PID = 10;
+      if (Y < 10.5) { if (Y >= 9.6) return M_CORN; return Y > 2.5 && Y < 7 ? M_ARCW : M_WALL; }
+      const j = Math.floor((ax - 30) / 4.4), m = ((ax - 30) % 4.4) - 2.2, u = m / 2, v = (Y - 10.5) / 2.8;
+      if (u * u + v * v <= 1) { SU = u; SV = v; PID = 11 + j * 2 + (sg > 0); return M_SDOME; }
+    }
+    return 0;
+  }
+  function buildBlueMosque() {
+    const s = sBM, kc = colU(LY.bm.u), cx = (kc + 0.5) * cw, base = (rb + 1) * ch;
+    const Htot = 69, t0 = T.BM, dur = T.BM_DUR, id = 1, L = 1;
+    const mins = [];
+    // Back pair of hall minarets first (the body stands in front of their feet).
+    for (const sg of [-1, 1]) mins.push(minaret(L, id, cx, base, s, sq(37 * sg), 64, [35, 45, 54], 2.0, BM, Htot, t0, dur, 0.9));
+    raster(cx, base, s, sq(48.5), 44, (X, Y) => bmPart(unsq(X), Y), lmEmitter(L, id, kc, Htot, t0, dur, BM));
+    const domeTop = Math.floor((base - 43 * s) / ch);
+    finial(L, id, kc, domeTop - 1, Math.max(2, Math.round(4 * s / ch)), Htot, t0 + dur * 0.7);
+    for (const sg of [-1, 1]) {
+      const tc = Math.floor((cx + 14.3 * sg * s) / cw), tr = Math.floor((base - 38.3 * s) / ch);
+      finial(L, id, tc, tr - 1, 1, Htot, t0 + dur * 0.6);
+    }
+    for (const sg of [-1, 1]) mins.push(minaret(L, id, cx, base, s, sq(30 * sg), 64, [35, 45, 54], 2.2, BM, Htot, t0, dur));
+    for (const sg of [-1, 1]) mins.push(minaret(L, id, cx, base, s, sq(49 * sg), 56, [33, 43], 2.0, BM, Htot, t0, dur));
+    GEO[1] = { kc, half: sq(50) * s / cw, body: 31 * s / cw, low: Math.floor((base - 14 * s) / ch), domeTop: domeTop - 2, mins, L };
+  }
+
+  // ---------- Hagia Sophia (metres): shallow main dome with its window ring, buttresses, great semi-domes ----------
+  function hsPart(X, Y) {
+    const ax = Math.abs(X), sg = X < 0 ? -1 : 1;
+    if (Y < 0) return 0;
+    PID = 0;
+    if (Y >= 42.5) { const u = X / 16.5, v = (Y - 42.5) / 10; if (u * u + v * v <= 1) { SU = u; SV = v; PID = 1; return M_DOME; } return 0; }
+    if (Y >= 39.5 && ax <= 16.9) { PID = 2; return Y > 40.1 && Y < 42 ? M_DRUMW : M_DRUM; }
+    if (ax >= 17.5 && ax <= 22.5) {
+      PID = 3 + (sg > 0);
+      if (Y < 39) return Y > 38.1 ? M_CORN : M_BUTT;
+      const u = (ax - 20) / 2.3, v = (Y - 39) / 3.2;
+      if (u * u + v * v <= 1) { SU = u * sg; SV = v; return M_SDOME; }
+    }
+    if (ax <= 17.5 && Y >= 24 && Y < 39.5) { PID = 2; return Y > 28 && Y < 36.5 && ((Y - 28) % 4.2) < 2.8 ? M_WALLW : M_WALL; }
+    if (ax > 17.5 && ax <= 32.5) {
+      const k = (ax - 17.5) / 15, top = 24 + 13 * Math.sqrt(Math.max(0, 1 - k * k));
+      if (Y >= 24 && Y <= top) { SU = k * sg * 0.9; SV = (Y - 24) / 13 * 0.9; PID = 5 + (sg > 0); return M_DOME; }
+    }
+    if (ax >= 28 && ax <= 38.5) {
+      const u = (ax - 33.25) / 5.25, v = (Y - 16.5) / 6;
+      if (Y >= 16.5 && u * u + v * v <= 1) { SU = u * sg; SV = v; PID = 7 + (sg > 0); return M_SDOME; }
+    }
+    PID = 9;
+    if (ax <= 31 && Y < 24) return Y >= 23 ? M_CORN : (Y > 4 && Y < 8) || (Y > 11 && Y < 15) || (Y > 18 && Y < 21.5) ? M_WALLW : M_WALL;
+    if (ax <= 39.5 && Y < 16.5) return Y >= 15.6 ? M_CORN : (Y > 4 && Y < 8) || (Y > 10.5 && Y < 14) ? M_WALLW : M_WALL;
+    return 0;
+  }
+  function buildHagiaSophia() {
+    const o = LY.hs, s = sBM * o.k, kc = colU(o.u), cx = (kc + 0.5) * cw, base = (rb + 1 - o.lift) * ch;
+    const Htot = 61, t0 = T.HS, dur = T.HS_DUR, id = 0, L = o.L;
+    raster(cx, base, s, 40, 55, hsPart, lmEmitter(L, id, kc, Htot, t0, dur, HS));
+    const domeTop = Math.floor((base - 54.5 * s) / ch);
+    finial(L, id, kc, domeTop - 1, Math.max(2, Math.round(3 * s / ch)), Htot, t0 + dur * 0.8);
+    const mins = [
+      minaret(L, id, cx, base, s, -42, 60, [38, 48], 2.0, HS, Htot, t0, dur),
+      minaret(L, id, cx, base, s, -36, 60, [38, 48], 2.0, HS, Htot, t0, dur, 0.92),
+      minaret(L, id, cx, base, s, 36, 56, [42], 2.7, HS, Htot, t0, dur, 0.92),
+      minaret(L, id, cx, base, s, 42, 54, [40], 2.4, HS, Htot, t0, dur)
+    ];
+    GEO[0] = { kc, half: 43 * s / cw, body: 33 * s / cw, low: Math.floor((base - 18 * s) / ch), domeTop: domeTop - 2, mins, L };
+  }
+
+  // ---------- A distant floodlit mosque on the hill (Suleymaniye-like) ----------
+  function buildFarMosque() {
+    const o = LY.far, s = sBM * o.k, kc = colU(o.u), cx = (kc + 0.5) * cw, base = (rb + 1 - o.lift) * ch;
+    const Htot = 64, t0 = T.FAR + 0.9, dur = 0.8, id = 3, L = 0;
+    const part = (X, Y) => Math.abs(X) > 30 ? 0 : bmPart(X, Y);
+    raster(cx, base, s, 31, 44, part, lmEmitter(L, id, kc, Htot, t0, dur, FM));
+    for (const sg of [-1, 1]) {
+      minaret(L, id, cx, base, s, 31 * sg, 64, [40, 52], 1.6, FM, Htot, t0, dur);
+      minaret(L, id, cx, base, s, 44 * sg, 52, [38], 1.6, FM, Htot, t0, dur, 0.9);
     }
   }
-  const aLguess = () => Math.round(cols * BRF[0]) - 0.3 * (Math.round(cols * BRF[1]) - Math.round(cols * BRF[0]));
 
-  // Bosphorus Bridge in the distance: H-frame towers, a deck with car lights, a sagging cable and hangers full of LEDs.
+  // ---------- Galata Tower: stone cylinder, cornice, balcony ring of lights, windowed top storey, conical cap ----------
+  function galPart(X, Y) {
+    const ax = Math.abs(X);
+    if (Y < 0) return 0;
+    PID = 0;
+    if (Y >= 57.5) { const w = 9.6 * Math.pow((75 - Y) / 17.5, 1.15); if (Y < 75 && ax <= w) { SU = X / 9.6; SV = (Y - 57.5) / 17.5; PID = 1; return M_CAP; } return 0; }
+    if (Y >= 56.5) return ax <= 8.8 ? M_CORN : 0;
+    if (Y >= 51) return ax <= 7.8 ? M_DRUMW : 0;
+    if (Y >= 49.2) return ax <= 9.8 ? M_RING : 0;
+    if (Y >= 48) return ax <= 8.8 ? M_CORN : 0;
+    return ax <= 8.2 + 0.6 * (1 - Y / 48) ? M_GWALL : 0;
+  }
+  function buildGalata() {
+    const o = LY.gal, s = sBM * o.k, kc = colU(o.u), cx = (kc + 0.5) * cw, base = (rb + 1 - o.lift) * ch;
+    kcG = kc; gwG = Math.max(2, Math.round(8.4 * s / cw)); lG = o.L; baseG = rb - o.lift;
+    raster(cx, base, s, 10, 75, galPart, lmEmitter(o.L, 2, kc, 77, T.GAL, T.GAL_DUR, GA));
+    // The cone's needle tip, then the finial.
+    let top = Math.floor((base - 75 * s) / ch);
+    const capT = T.GAL + T.GAL_DUR * 0.9;
+    add(o.L, kc, top, C['^'], mixc(LEAD, GA.dome, 0.8), 10, G_MOSQ, capT, 0, 2, 1, F_CAP | F_EDGE);
+    top--;
+    finial(o.L, 2, kc, top - 1, 2, 77, capT);
+    tipG = top - 2;
+  }
+
+  // ---------- Bosphorus Bridge in the distance: H-frame towers, deck with car lights, LED cable and hangers ----------
   function cableRow(c) {
     if (c >= bL && c <= bR) { const u = (c - (bL + bR) / 2) / ((bR - bL) / 2); return rBT + (rDk - 1 - rBT) * (1 - u * u); }
     const s = c < bL ? (bL - c) / Math.max(1, bL - aL) : (c - bR) / Math.max(1, aR - bR);
     return rBT + (rDk - 1 - rBT) * Math.pow(Math.min(1, s), 0.85);
   }
-  function buildBridge(wide) {
-    bL = Math.round(cols * BRF[0]); bR = Math.round(cols * BRF[1]);
+  function buildBridge() {
+    bL = colU(LY.br[0]); bR = colU(LY.br[1]);
     const sp = bR - bL;
     aL = Math.round(bL - sp * 0.3); aR = Math.round(bR + sp * 0.3);
-    rDk = hr - 2;
-    rBT = rDk - Math.max(5, Math.round(yH * 0.15 / ch));
-    const B = T.BRIDGE, bh = rDk - rBT;
+    rDk = rb - 3 - LY.brLift;
+    rBT = rDk - Math.max(6, Math.round(H * 0.16 / ch));
+    const B = T.BRIDGE, bh = rDk - rBT, L = 0;
     const dist = c => Math.min(Math.abs(c - bL), Math.abs(c - bR));
     const maxD = Math.max(bL - aL, sp / 2, 1);
-    // Deck and girder
     for (let c = aL; c <= aR; c++) {
       if (Math.abs(c - bL) <= 1 || Math.abs(c - bR) <= 1) continue;
       const t0 = B + 0.3 + dist(c) / maxD * 0.8;
-      add(0, c, rDk, C_EQ, P_DECK, 0.5, t0, G_STATIC);
-      add(0, c, rDk + 1, c % 2 ? C_v : C_DASH, P_STEEL, 0.3, t0, G_STATIC);
+      add(L, c, rDk, C['='], DECK, 30, G_STATIC, t0);
+      add(L, c, rDk + 1, c % 2 ? C['v'] : C['-'], STEEL, 0, G_STATIC, t0);
     }
-    // Towers
     for (const tc of [bL, bR]) {
-      for (let r = rBT; r <= hr - 1; r++) {
-        const t0 = B + (hr - 1 - r) / (bh + 1) * 0.8;
+      for (let r = rBT; r <= rb; r++) {
+        const t0 = B + (rb - r) / (bh + 4) * 0.8;
         const beam = r === rBT || r === rBT + Math.round(bh * 0.45) || r === rDk;
-        add(0, tc - 1, r, r === rBT ? C_LB : C_BAR, P_TOWER, 0.75, t0, G_STATIC);
-        add(0, tc + 1, r, r === rBT ? C_RB : C_BAR, P_TOWER, 0.75, t0, G_STATIC);
-        if (beam) add(0, tc, r, C_EQ, P_TOWER, 0.7, t0, G_STATIC);
+        add(L, tc - 1, r, r === rBT ? C['['] : C['|'], sc(TOWER, 0.85 + 0.15 * (rb - r) / bh), 20, G_STATIC, t0);
+        add(L, tc + 1, r, r === rBT ? C[']'] : C['|'], sc(TOWER, 0.7 + 0.12 * (rb - r) / bh), 20, G_STATIC, t0);
+        if (beam) add(L, tc, r, C['='], TOWER, 20, G_STATIC, t0);
       }
-      add(0, tc, rBT - 1, C_STAR, P_RED, 1, B + 0.9, G_BEACON, 0, 0, F_HALO);
+      add(L, tc, rBT - 1, C['*'], RED, 255, G_BEACON, B + 0.9);
     }
-    // Cable lights and hangers
     for (let c = aL; c <= aR; c++) {
       if (Math.abs(c - bL) <= 1 || Math.abs(c - bR) <= 1) continue;
       const a = cableRow(c - 0.5), b = cableRow(c + 0.5), m = cableRow(c);
       const lo = Math.round(Math.min(a, b)), hi = Math.max(lo, Math.round(Math.max(a, b)) - (Math.abs(a - b) > 1 ? 1 : 0));
       const dd = dist(c), t0 = B + 0.5 + dd / maxD * 0.7, u = (c - aL) / Math.max(1, aR - aL);
-      for (let r = lo; r <= hi; r++) add(0, c, r, C_o, 0, 0.9, t0, G_CABLE, u, dd, 0);
-      if (c % 2 === 0) for (let r = Math.round(m) + 1; r < rDk; r++) add(0, c, r, C_COLON, 0, 0.4, t0 + 0.2, G_CABLE, u, dd, F_HANG);
+      for (let r = lo; r <= hi; r++) add(L, c, r, C['o'], CABLE_OFF, 0, G_CABLE, t0, 0, dd, u, 0);
+      if (c % 2 === 0) for (let r = Math.round(m) + 1; r < rDk; r++) add(L, c, r, C[':'], CABLE_OFF, 0, G_CABLE, t0 + 0.2, 0, dd, u, F_HANG);
     }
   }
 
-  // Shore houses of the old city: low blocks with warm windows, rising up Galata's hill.
+  // ---------- Near band: Ottoman shore houses with tiled roofs and warm windows, rising up Galata's hill ----------
   function buildHouses() {
-    const r = mulberry32(1923);
-    let c = -1;
-    while (c < cols) {
-      const w = 2 + ((r() * 4) | 0);
-      const dG = Math.abs(c + w / 2 - kcG);
-      let h = 1 + ((r() * 2.2) | 0);
-      if (dG < gwG + 9) h += Math.round(2.4 * (1 - dG / (gwG + 9)));
-      if (c > aL + 2 && dG > gwG + 9) h = Math.min(h, 1);
-      const top = hr - h;
+    const rnd = mulberry32(1923);
+    const lowZones = [GEO[0], GEO[1]].filter(g => g && g.L === 1).map(g => [g.kc - g.half * 0.75, g.kc + g.half * 0.75]);
+    const hillW = gwG + 10, gl = lG === 1 ? rb - baseG : 0;
+    for (let c = -8; c < cols + 8;) {
+      const w = 4 + ((rnd() * 6) | 0), mid = c + w / 2;
+      let h = 2 + ((rnd() * 3) | 0);
+      const dG = Math.abs(mid - kcG);
+      if (lowZones.some(([a, b]) => mid > a && mid < b)) h = Math.min(h, 2);
+      if (port) h = Math.min(h, 3);
+      if (mid > aL + 2 && dG > hillW && lG === 1) h = Math.min(h, 2);
+      if (gl && dG < hillW) h = Math.max(h, Math.round(gl * (1 - 0.65 * dG / hillW)));
+      const top = rb - h + 1, tone = 0.85 + 0.3 * rnd();
+      const t0b = T.FAR + 0.6 + clamp(c / cols, 0, 1) * 1.4;
       for (let x = c; x < c + w; x++) {
-        if (Math.abs(x - kcG) <= gwG) continue;   // the tower stands in front of its own hill
-        const tx = T.FAR + 0.6 + clamp(x / cols, 0, 1) * 1.4;
-        for (let y = top; y < hr; y++) {
-          const t0 = tx + hash2(x, y) * 0.2;
-          if (y === top) { add(1, x, y, x === c ? C_DOT : C_US, P_BLD, 0.42, t0, G_STATIC); continue; }
-          const hh = hash2(x * 13 + 7, y);
-          if (hh < 0.45) add(1, x, y, hh < 0.15 ? C_COLON : C_DOT, P_WIN[(hh * 40 | 0) % P_WIN.length], 0.75, t0, G_WIN, 0.4 + hash2(y, x * 3) * 4, hh < 0.36 ? 1 : 0);
-          else add(1, x, y, C_SP, 0, 0, t0, G_STATIC);
+        const onTower = lG === 1 && Math.abs(x - kcG) <= gwG + 1;
+        if (!onTower || top - 1 > baseG) {
+          const g = x === c ? C['/'] : x === c + w - 1 ? C['\\'] : C['='];
+          add(1, x, top - 1, g, sc(ROOF, tone * (x === c ? 1.15 : 0.95)), 0, G_STATIC, t0b + 0.15);
+        }
+        for (let y = top; y <= rb; y++) {
+          const t0 = t0b + (rb - y) * 0.03 + hash2(x, y) * 0.08;
+          if (onTower && y <= baseG) continue;
+          if ((x - c) % 2 === 1 && (y - top) % 2 === 0 && x < c + w - 1) {
+            const lit = rnd() < 0.62;
+            add(1, x, y, C['H'], rnd() < 0.15 ? WIN_COOL : WIN_WARM, lit ? 80 : 0, G_WIN, t0, lit ? T.FAR + 1.2 + rnd() * 2.6 : 1e9, 0, rnd());
+          } else add(1, x, y, C['#'], sc(CITY_NEAR, tone * (x - c < w / 2 ? 1.12 : 0.82) * (0.92 + 0.12 * hash2(x, y))), 0, G_STATIC, t0);
         }
       }
       c += w;
     }
   }
 
-  // Quay with lamp posts.
-  function buildShore() {
-    const step = Math.max(7, Math.round(cols / 12));
-    for (let c = 0; c < cols; c++) {
-      const t0 = T.FAR + 1.2 + c / cols * 1.4;
-      if ((c + (step >> 1)) % step === 0) add(2, c, hr, C_i, P_LAMP, 0.9, t0, G_LAMP, 0, c, F_HALO);
-      else add(2, c, hr, c % 2 ? C_US : C_DASH, P_STEEL, 0.3, t0, G_STATIC);
+  // ---------- Quay: lamp posts with pools of light on the promenade, and the sea wall ----------
+  function buildQuay() {
+    const step = port ? 8 : 11;
+    for (let c = -8; c < cols + 8; c++) {
+      const t0 = T.FAR + 1.2 + clamp(c / cols, 0, 1) * 1.4;
+      const m = ((c % step) + step) % step, dl = Math.min(m, step - m), pool = Math.exp(-(dl * dl) / 6);
+      if (m === 0) add(2, c, hr - 2, C['i'], LAMP, 200, G_LAMP, t0, t0 + 0.5);
+      else add(2, c, hr - 2, C['='], mixc(PROM, [255, 196, 120], 0.6 * pool), 40 * pool, G_PROM, t0, t0 + 0.5, 0, pool);
+      add(2, c, hr - 1, C['#'], sc(WALLQ, 0.85 + 0.3 * hash2(c, 9) + 0.4 * pool), 0, G_STATIC, t0);
     }
   }
 
-  // ---------- Cell buffer ----------
-  function put(c, chr, p, b, kind) {
-    if (stampA[c] !== stamp) { stampA[c] = stamp; touched[nT++] = c; }
-    let l = (b * 15.99) | 0;
-    if (l < 0) l = 0; else if (l > 15) l = 15;
-    cchar[c] = chr; ccol[c] = p * LEVELS + l; ckind[c] = kind; clb[c] = b > 1 ? 1 : b;
+  // ---------- Cell writing ----------
+  let fadeA = 1;
+  function put(i, r, g, b, k, e) { CR[i] = r; CG[i] = g; CB[i] = b; CK[i] = k; if (e) EMI[i] = Math.min(255, e); }
+  // Structure cell, blended over what is behind it while the loop fades out (no black silhouettes).
+  function putF(i, r, g, b, k, e) {
+    if (fadeA >= 0.999) { put(i, r, g, b, k, e); return; }
+    CR[i] += (r - CR[i]) * fadeA; CG[i] += (g - CG[i]) * fadeA; CB[i] += (b - CB[i]) * fadeA;
+    if (fadeA > 0.25) CK[i] = k;
+    EMI[i] = Math.min(255, Math.max(EMI[i] * (1 - fadeA), (e || 0) * fadeA));
   }
-  function putXY(x, y, chr, p, b, kind) {
+  function putRC(c, r, R, G, B, k, e, lay) {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) return;
+    const i = r * cols + c;
+    put(i, R, G, B, k, e); LAY[i] = lay == null ? 3 : lay;
+  }
+  const putC = (c, r, col, b, k, e, lay) => putRC(c, r, col[0] * b, col[1] * b, col[2] * b, k, e, lay);
+  function putXY(x, y, col, b, k, e) {       // sky only (no backing tile, not mirrored)
     if (x < 0 || y < 0) return;
-    const col = (x / cw) | 0, row = (y / ch) | 0;
-    if (col >= cols || row >= rows) return;
-    put(row * cols + col, chr, p, b, kind);
+    const c = (x / cw) | 0, r = (y / ch) | 0;
+    if (c >= cols || r >= hr - 1) return;
+    putC(c, r, col, b, k, e, 0);
   }
 
   // ---------- Scene state ----------
@@ -668,154 +824,224 @@
     return smooth(a / 0.6) * (1 - smooth((a - 9.5) / 2.5));
   }
 
-  function drawSprites(i0, i1) {
+  // ---------- Sky: deep blue, a warm glow over the peninsula, stars, the crescent moon ----------
+  const SKY_TOP = [3, 5, 18], SKY_BOT = [22, 18, 46];
+  function drawSky() {
+    const ox = SH[0];
+    const starA = reduced ? 1 : smooth(skyT / 1.2);
+    for (let r = 0; r < hr; r++) {
+      const f = Math.pow(r / hr, 1.3), y = (r + 0.5) * ch;
+      const glowH = Math.exp(-Math.pow((hr - r) / (hr * 0.2), 2));
+      const bR = SKY_TOP[0] + (SKY_BOT[0] - SKY_TOP[0]) * f + 28 * glowH, bG = SKY_TOP[1] + (SKY_BOT[1] - SKY_TOP[1]) * f + 14 * glowH,
+            bB = SKY_TOP[2] + (SKY_BOT[2] - SKY_TOP[2]) * f + 16 * glowH;
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c, h = HSH[i], x = (c - ox * 0.5 + 0.5) * cw;
+        const cl = noise(x / (Sw * 2.2) + skyT * 0.004, y / (H * 1.3) + 0.2);
+        const v = clamp((cl - 0.36) * 1.9, 0, 1) * (0.3 + 0.7 * f);
+        let R = bR + 8 * v, G = bG + 10 * v, B = bB + 18 * v, e = 0, k = 0;
+        if (r < hr * 0.7 && hash2(c - ox, r) < 0.008) {
+          const tw = reduced ? 0.8 : 0.5 + 0.5 * Math.sin(skyT * (0.6 + (h & 7) * 0.25) + h * 0.7);
+          const s = (0.35 + 0.65 * tw) * (1 - r / hr) * starA;
+          R += 190 * s; G += 196 * s; B += 220 * s; k = h < 40 ? C['+'] : h < 120 ? C['*'] : C['.']; e = s > 0.5 ? 60 * s : 0;
+        }
+        CR[i] = R; CG[i] = G; CB[i] = B; CK[i] = k; EMI[i] = e; LAY[i] = 0;
+      }
+    }
+    // Crescent moon: lit limb from 'o O 0 @' by coverage, the shadowed part left as sky, a soft halo; peak near 0.6.
+    const mx = moonX + ox * cw, my = moonY;
+    const appear = reduced ? 1 : clamp((t - T.MOON) / 1.1, 0, 1.2);
+    const mA = fadeA;
+    if (mA <= 0.001 || appear <= 0) return;
+    const R2 = moonR * 2.6;
+    const c0 = Math.max(0, Math.floor((mx - R2) / cw)), c1 = Math.min(cols - 1, Math.ceil((mx + R2) / cw));
+    const r0 = Math.max(0, Math.floor((my - R2) / ch)), r1 = Math.min(hr - 1, Math.ceil((my + R2) / ch));
+    const sx = moonR * 0.62, sy = -moonR * 0.24, sR2 = moonR * 0.84;
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const i = r * cols + c, px = (c + 0.5) * cw - mx, py = (r + 0.5) * ch - my, d = Math.hypot(px, py) / moonR;
+      if (d > 2.6) continue;
+      let cov = 0, lit = 0;
+      if (d < 1 + 1.2 * Math.max(cw, ch) / moonR) {
+        for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+          const qx = (c + (a + 0.5) / 4) * cw - mx, qy = (r + (b + 0.5) / 4) * ch - my;
+          if (qx * qx + qy * qy <= moonR * moonR) { cov++; if (Math.hypot(qx - sx, qy - sy) > sR2) lit++; }
+        }
+        cov /= 16; lit /= 16;
+      }
+      const g = Math.exp(-Math.max(0, d - 1) * 2.2) * 0.24 * mA * Math.min(1, appear);
+      if (lit < 0.3) { if (cov < 0.3 || lit < 0.3) { CR[i] += 40 * g; CG[i] += 38 * g; CB[i] += 32 * g; LAY[i] = 6; } continue; }
+      const hv = hash2(i, 31);
+      if (hv > appear) continue;
+      LAY[i] = 6;
+      CK[i] = 0;
+      const mix = (R, G, B, k, e) => { CR[i] += (R - CR[i]) * mA; CG[i] += (G - CG[i]) * mA; CB[i] += (B - CB[i]) * mA; if (mA > 0.3) CK[i] = k; EMI[i] = e * mA; };
+      if (hv > appear - 0.18 && !reduced && appear < 1.15) { mix(110, 160, 220, G_RES[(hash2(i, (skyT * 18) | 0) * G_RES.length) | 0], 40); continue; }
+      const mar = noise(px / moonR * 0.18 + 0.31, py / moonR * 0.18 + 0.52);
+      const b = (0.7 + 0.3 * lit) - clamp((mar - 0.6) * 0.8, 0, 0.1);
+      const k = lit < 0.5 ? C['o'] : lit < 0.75 ? C['O'] : lit < 0.95 ? C['0'] : C['@'];
+      mix(128 * b, 118 * b, 92 * b, k, 40 * b);
+    }
+  }
+
+  // ---------- Structures: resolve effect, floodlights, windows, tap shows ----------
+  function drawStructures() {
     const gT = reduced ? 0 : skyT;
-    const scrF = (skyT * 22) | 0;
-    for (let i = i0; i < i1; i++) {
-      const age = t - sT0[i];
+    const scrF = (skyT * 20) | 0;
+    let settled = 0;
+    resolving = 0;
+    for (let s = 0; s < nS; s++) {
+      const age = t - sT0[s];
       if (age < -RES) continue;
-      const col = sC[i] + SH[sL[i]];
-      if (col < 0 || col >= cols) continue;
-      const idx = sR[i] * cols + col;
-      const chr0 = sCh[i];
+      if (age >= 0) settled++;
+      const lay = sL[s], c = sC[s] + SH[lay];
+      if (c < 0 || c >= cols) continue;
+      const i = sR[s] * cols + c;
+      const grp = sGrp[s];
       if (age < 0) {
-        if (chr0 === C_SP && hash2(i, 3) < 0.6) continue;
         resolving++;
-        put(idx, SCR[(hash2(i, scrF) * SCR.length) | 0], P_SCR, 0.22 + 0.5 * (1 + age / RES), 0);
+        const q = 1 + age / RES, a = 0.3 + 0.7 * q;
+        putF(i, 110 * a, 180 * a, 240 * a, G_RES[(hash2(s, scrF) * G_RES.length) | 0], 40 * q);
+        LAY[i] = 1 + lay;
         continue;
       }
-      if (chr0 === C_SP) { put(idx, C_SP, 0, 0, 0); continue; }
-      built++;
-      const flash = age < 0.35 ? 0.6 * (1 - age / 0.35) : 0;
-      let p = sP[i], b = sB[i] + flash, chr = chr0, kind = 0;
-      const f = sF[i];
-      switch (sG[i]) {
-        case G_STATIC: if (f & F_HALO) kind = 1; break;
+      let R = sRr[s], G = sGg[s], B = sBb[s], e = sE[s], k = sCh[s];
+      const f = sF[s];
+      switch (grp) {
         case G_WIN: {
-          let on = sX[i] && age > sY[i];
-          if (!reduced && hash2(i, ((skyT * 0.25 + sY[i] * 7) | 0)) < 0.04) on = !on && age > sY[i];
-          if (!on) { p = P_WOFF; b = 0.34 + flash; }
-          else b = 0.62 + 0.25 * hash2(i, 1) + flash;
+          let on = t >= sOn[s];
+          if (reduced) on = sOn[s] < 1e8;
+          else if (on && hash2(s, (skyT * 0.25 + sY[s] * 7) | 0) < 0.03) on = false;
+          if (!on) { R = 30 + R * 0.1; G = 32 + G * 0.08; B = 52 + B * 0.1; e = 0; if (k === C['.']) k = 0; }
+          else { const q = reduced ? 1 : clamp((t - sOn[s]) / 0.3, 0, 1); R *= 0.4 + 0.6 * q; G *= 0.4 + 0.6 * q; B *= 0.4 + 0.6 * q; e *= q; }
           break;
         }
+        case G_LAMP: {
+          const lk = reduced ? 1 : smooth((t - sOn[s]) / 0.5);
+          const fl = 0.9 + 0.1 * Math.sin(gT * 2.2 + sC[s]);
+          R *= (0.3 + 0.7 * lk) * fl; G *= (0.3 + 0.7 * lk) * fl; B *= (0.35 + 0.65 * lk) * fl; e *= lk;
+          break;
+        }
+        case G_PROM: {
+          const lk = reduced ? 1 : smooth((t - sOn[s]) / 0.6), pool = sY[s];
+          const dimC = sc(PROM, 0.7);
+          R = dimC[0] + (R - dimC[0]) * lk; G = dimC[1] + (G - dimC[1]) * lk; B = dimC[2] + (B - dimC[2]) * lk; e *= lk;
+          if (pool < 0.2) k = C['-'];
+          break;
+        }
+        case G_BEACON: { const on = reduced || ((skyT + sC[s] * 0.07) % 1.4) < 0.55; const b = on ? 1 : 0.35; R *= b; G *= b; B *= b; e = on ? 255 : 0; break; }
         case G_MOSQ: {
-          const id = sX[i], y = sY[i];
-          const fl = reduced ? 9 : t - (FLOOD[id] + y * T.FLOOD_DUR);
+          const id = sX[s], y = sY[s];
+          const fl = reduced ? 9 : t - (FLOOD[id === 3 ? 1 : id] + (id === 3 ? 0.4 : 0) + y * T.FLOOD_DUR);
           if (fl < 0) {
-            // Moonlit silhouette until the floodlights reach this height.
-            p = f & F_WIN ? P_DIM_W : P_DIM;
-            b = (f & F_WIN ? 0.4 : sB[i] * 0.6) + flash;
-            if (f & F_TIP) b = 0.32;
+            // Moonlit stone until the floodlights reach this height.
+            const l = 0.3 * R + 0.59 * G + 0.11 * B;
+            R = l * 0.26 + 16; G = l * 0.3 + 22; B = l * 0.42 + 44; e = 0;
+            if (f & F_WIN) { R = 40; G = 44; B = 72; }
+            if (f & F_TIP) { R *= 0.7; G *= 0.7; B *= 0.7; }
             break;
           }
-          if (fl < 0.6) b += 0.5 * (1 - fl / 0.6);
-          if (f & F_WIN) b = 0.7 + 0.1 * Math.sin(gT * 1.7 + sC[i] * 0.9 + sR[i]) + flash;
-          else b += 0.05 * Math.sin(gT * 0.9 + y * 5);
-          if (f & F_TIP) { b = 0.92 + 0.08 * Math.sin(gT * 2 + sC[i]); kind = 1; }
+          if (fl < 0.6) { const q = 0.45 * (1 - fl / 0.6); R += (255 - R) * q; G += (240 - G) * q; B += (200 - B) * q; e = Math.max(e, 120 * (1 - fl / 0.6)); }
+          if (f & F_WIN) { const w = 0.9 + 0.1 * Math.sin(gT * 1.7 + sC[s] * 0.9 + sR[s]); R *= w; G *= w; B *= w; }
+          if (f & F_TIP) { const w = 0.92 + 0.08 * Math.sin(gT * 2 + sC[s]); R *= w; G *= w; B *= w; }
           if (id < 2) {
             const wa = skyT - washT[id];
             if (wa >= 0 && wa < WASH) {
               const front = wa / WASH_RISE - y;   // > 0 once the wash has risen past this height
               if (front > 0) {
                 let g = 0.42 * Math.exp(-(wa - y * WASH_RISE) / 2.2) * (1 - smooth((wa - (WASH - 1.6)) / 1.6));
-                if (!reduced && front < 0.16) { g += 0.5 * (1 - front / 0.16); p = P_WASH; }
-                b += g;
-                if (g > 0.22 && (f & (F_TIP | F_BALC))) kind = 1;
+                R *= 1 + g; G *= 1 + g; B *= 1 + g * 0.8; e = Math.min(255, e + 160 * g);
+                if (!reduced && front < 0.16) { const q = 0.7 * (1 - front / 0.16); R += (WASHC[0] - R) * q; G += (WASHC[1] - G) * q; B += (WASHC[2] - B) * q; e = Math.max(e, 200 * q); }
               }
             }
-          } else if (ringA > 0.01) {
+          } else if (id === 2 && ringA > 0.01) {
             if (f & F_RING) {
-              const d = sC[i] - kcG, ph = 0.5 + 0.5 * Math.cos(d * 1.1 - (skyT - galT) * (reduced ? 0.8 : 6));
-              p = P_GAL_RING;
-              b = (0.4 + 0.6 * ringA) * (0.7 + 0.4 * ph);
-              if (chr0 === C_o) kind = 1;
-            } else if (f & (F_CAP | F_WIN)) b += 0.28 * ringA;
+              const d = sC[s] - kcG, ph = 0.5 + 0.5 * Math.cos(d * 1.1 - (skyT - galT) * (reduced ? 0.8 : 6));
+              const b = (0.55 + 0.6 * ringA) * (0.7 + 0.4 * ph);
+              R = GA.ring[0] * b; G = GA.ring[1] * b; B = GA.ring[2] * b; e = k === C['o'] ? 230 * ringA : 120 * ringA;
+            } else if (f & (F_CAP | F_WIN)) { R += 70 * ringA; G += 60 * ringA; B += 40 * ringA; e = Math.min(255, e + 90 * ringA); }
           }
           break;
         }
         case G_CABLE: {
-          const lit = t - (T.CABLE + sX[i] / Math.max(1, (bR - bL) / 2) * 1.6);
-          if (lit < 0 && !reduced) { p = P_CABLE_OFF; b = (f & F_HANG ? 0.18 : 0.3) + flash; break; }
-          const u = sY[i];
+          const lit = t - (T.CABLE + sX[s] / Math.max(1, (bR - bL) / 2) * 1.6);
+          if (lit < 0 && !reduced) { const b = f & F_HANG ? 0.6 : 1; R *= b; G *= b; B *= b; e = 0; break; }
+          const u = sY[s];
           let hue = gT * 0.25 + u * 3;   // the real bridge slowly drifts through colours
-          b = (f & F_HANG ? 0.42 : 0.75) + (lit < 0.4 && !reduced ? 0.5 * (1 - lit / 0.4) : 0);
-          if (!(f & F_HANG)) kind = 1;
+          let b = f & F_HANG ? 0.42 : 0.82;
+          e = f & F_HANG ? 0 : 150;
+          if (lit < 0.4 && !reduced) b += 0.5 * (1 - lit / 0.4);
           const wa = skyT - waveT;
+          let white = false;
           if (wa >= 0 && wa < WAVE) {
             if (reduced) hue += wa * 2;
             else {
               const head = wa / WAVE * 1.4 - 0.2, dh = u - head;
-              if (dh < 0 && dh > -0.05) { p = P_WHITE; b = 1.15; kind = 1; break; }
-              if (dh < 0) { hue = u * 36 - wa * 18; b = f & F_HANG ? 0.85 : 1.05; kind = 1; }
+              if (dh < 0 && dh > -0.05) white = true;
+              else if (dh < 0) { hue = u * 36 - wa * 18; b = f & F_HANG ? 0.85 : 1.05; e = 210; }
             }
           }
-          p = RB[((Math.floor(hue) % 12) + 12) % 12];
+          if (white) { R = 255; G = 255; B = 255; e = 255; break; }
+          const rc = RBC[((Math.floor(hue) % 12) + 12) % 12];
+          R = rc[0] * b; G = rc[1] * b; B = rc[2] * b;
           break;
         }
-        case G_LAMP: b += 0.12 * Math.sin(gT * 2.2 + sX[i]); kind = 1; break;
-        case G_BEACON: { const on = reduced || ((skyT + sC[i] * 0.07) % 1.4) < 0.55; b = on ? 1 : 0.35; kind = on ? 1 : 0; break; }
       }
-      put(idx, chr, p, b, kind);
+      // Settle flash.
+      if (age < 0.35 && !reduced) { const fl = 1 - age / 0.35; R += (255 - R) * 0.5 * fl; G += (250 - G) * 0.5 * fl; B += (235 - B) * 0.5 * fl; e = Math.max(e, 140 * fl); }
+      putF(i, R, G, B, k, e);
+      LAY[i] = grp === G_HILL ? 7 : 1 + lay;
     }
+    built = settled;
   }
 
-  function drawStars() {
-    const a = smooth(skyT / 1.2);
-    const sh = SH[0];
-    for (const s of stars) {
-      const col = s.c + sh;
-      if (col < 0 || col >= cols) continue;
-      const tw = reduced ? 0.8 : 0.5 + 0.5 * Math.sin(skyT * s.sp + s.ph);
-      put(s.r * cols + col, s.g, P_STAR, a * s.b * (0.35 + 0.65 * tw), 2);
-    }
-  }
-
-  // ---------- Water: base ripples, stretched reflections, pointer and tap rings ----------
+  // ---------- Water: the Bosphorus mirrors the whole lit scene, ripples, moon glitter ----------
   let rips = [];   // { c, r, t0, amp }
   const RIP_LIFE = 2.4, RIP_SPEED = reduced ? 7 : 14;
   function drawWater() {
-    const reflA = reduced ? 1 : 0.4 + 0.6 * smooth((t - T.REFL) / 2);
-    const depth = rows - hr - 1;
-    const gT = skyT;
-    const nr = rips.length;
-    for (let r = hr + 1; r < rows; r++) {
-      const p = (r - hr) / Math.max(1, depth);
-      const m = hr - 1 - Math.floor((r - hr - 1) * 0.62);
-      const fade = 1 - 0.55 * p;
-      const dir = r & 1 ? 1 : -1;
-      const drift = gT * (reduced ? 0.15 : 0.5) * dir;
+    const wDepth = Math.max(1, rows - hr);
+    const settle = reduced ? 1 : smooth((t - T.REFL) / 1.8);
+    const amp = reduced ? 1.2 : 3.4 - 2.1 * settle;
+    const refl = 0.6 + 0.3 * settle;
+    const mx = moonX + SH[0] * cw, M = Math.min(W, H * 0.95);
+    const moonA = (reduced ? 1 : clamp((t - T.MOON - 0.3) / 1.2, 0, 1)) * fadeA;
+    const gT = skyT, nr = rips.length;
+    for (let r = hr; r < rows; r++) {
+      const p = (r - hr) / wDepth, rm = hr - 1 - Math.round((r - hr) * 1.25);
+      const fade = refl * Math.pow(Math.max(0, 1 - p / 0.64), 0.75);    // full at the quay, gone by ~60 % depth
+      const fu = M * (0.08 + 0.5 * p), vv = r * 0.13 + gT * 0.02;
+      const gw = moonR * (0.7 + 2.4 * p);
       for (let c = 0; c < cols; c++) {
-        const rn = vnoise(c * 0.11 + drift, r * 0.8 + gT * 0.05);
+        const i = r * cols + c, x = (c + 0.5) * cw;
+        const rn = noise(x / fu + gT * 0.03 * (r & 1 ? 1 : -1), vv);
+        const mod = 0.7 + 0.6 * rn;
+        let R = (10 + 12 * rn) * (1 - 0.4 * p) * mod, G = (14 + 18 * rn) * (1 - 0.4 * p) * mod, B = (30 + 32 * rn) * (1 - 0.4 * p) * mod;
+        let k = G_WATER[(rn * 7.99) | 0], e = 0;
         let off = 0, hl = 0;
-        for (let k = 0; k < nr; k++) {
-          const R = rips[k], age = gT - R.t0, rad = age * RIP_SPEED, dc = c - R.c;
+        for (let q = 0; q < nr; q++) {
+          const Rp = rips[q], ag = gT - Rp.t0, rad = ag * RIP_SPEED, dc = c - Rp.c;
           if (dc > rad + 6 || dc < -rad - 6) continue;
-          const dr = (r - R.r) * 2.1, d = Math.sqrt(dc * dc + dr * dr);
-          const w = Math.exp(-(((d - rad) / 1.8) ** 2)) * R.amp * Math.max(0, 1 - age / RIP_LIFE);
+          const dr = (r - Rp.r) * 2.1, d = Math.sqrt(dc * dc + dr * dr);
+          const w = Math.exp(-(((d - rad) / 1.8) ** 2)) * Rp.amp * Math.max(0, 1 - ag / RIP_LIFE);
           off += w * 2.2 * Math.sin(d * 0.9); if (w > hl) hl = w;
         }
-        const dx = Math.round((rn - 0.5) * (1.5 + 4 * p) + off);
-        const sc = c + dx;
-        const i = r * cols + c;
-        if (m >= 0 && sc >= 0 && sc < cols) {
-          const src = m * cols + sc;
-          if (stampA[src] === stamp && cchar[src] !== C_SP && !(ckind[src] & 2)) {
-            const cc = ccol[src], lv = (cc % LEVELS) / 15, sp = (cc / LEVELS) | 0;
-            if (lv > 0.5 && sp !== P_SCR) {
-              if (rn > 0.43) {
-                put(i, rn > 0.6 ? C_EQ : C_DASH, sp, lv * (0.72 - 0.22 * p) * reflA, 0);
-                continue;
-              }
-            } else if (lv > 0.25 && rn > 0.62 && sp !== P_SCR) {
-              put(i, C_DASH, sp, lv * 0.38 * fade * reflA, 0);
-              continue;
-            }
+        if (rm >= 0) {
+          const dx = Math.round((rn - 0.5) * amp * (1 + 0.12 * (r - hr)) + off);
+          const si = rm * cols + clamp(c + dx, 0, cols - 1);
+          const lum = CR[si] * 0.3 + CG[si] * 0.59 + CB[si] * 0.11;
+          if (lum > 30 && LAY[si] !== 0 && LAY[si] !== 6) {
+            // Lit structures throw strong broken columns of their own colour; unlit walls stay faint.
+            const wt = EMI[si] > 80 ? 1.2 : lum > 110 ? 1.05 : lum > 65 ? 0.5 : 0.18;
+            const s = fade * wt * (rn > 0.32 ? 1 : 0.35);
+            const q = Math.min(0.9, s * 1.0);
+            R += (CR[si] * 1.05 - R) * q; G += (CG[si] * 1.05 - G) * q; B += (CB[si] - B) * q;
+            if (s * lum > 40) { k = rn > 0.7 ? C['='] : rn > 0.56 ? C['-'] : C['~']; e = Math.min(140, Math.max(EMI[si], 30) * s * 0.9); }
           }
         }
-        if (hl > 0.3) { put(i, hl > 0.7 ? C_o : C_TILDE, P_RIP, 0.3 + 0.5 * Math.min(1, hl), 0); continue; }
-        if (rn > 0.62) put(i, C_TILDE, P_WATER, (0.26 + 0.3 * (rn - 0.62)) * fade + 0.06, 0);
-        else if (rn > 0.47) put(i, C_DASH, P_WATER, 0.2 * fade + 0.05, 0);
-        else if (rn > 0.38) put(i, C_DOT, P_WATER, 0.18 * fade + 0.04, 0);
+        if (moonA > 0) {
+          const gx = (x + (rn - 0.5) * 3 * cw - mx) / gw, g = Math.exp(-gx * gx) * moonA * 0.55 * (1 - 0.5 * p);
+          if (g > 0.05 && rn > 0.5) { R += 120 * g; G += 124 * g; B += 140 * g; if (g > 0.25) { k = rn > 0.66 ? C['='] : C['-']; e = Math.max(e, 50 * g); } }
+        }
+        if (hl > 0.3) { const a = Math.min(1, hl); R += RIP[0] * 0.5 * a; G += RIP[1] * 0.5 * a; B += RIP[2] * 0.5 * a; k = hl > 0.7 ? C['o'] : C['~']; }
+        put(i, R, G, B, k, e); LAY[i] = 4;
       }
     }
   }
@@ -826,8 +1052,7 @@
     for (let i = 0; i < nCar; i++) {
       const c0 = carX[i] | 0;
       if (Math.abs(c0 - bL) <= 1 || Math.abs(c0 - bR) <= 1) continue;
-      const c = c0 + sh;
-      if (c >= 0 && c < cols) put(rDk * cols + c, C_DOT, carV[i] > 0 ? P_CAR : P_RED, 0.95, 0);
+      putC(c0 + sh, rDk, carV[i] > 0 ? CAR : RED, 0.95, C['.'], 160, 1);
     }
   }
   function updateCars(dt) {
@@ -863,33 +1088,28 @@
   function drawFerries() {
     for (const f of ferries) {
       if (!f.user && !reduced && t < T.FERRY) continue;
-      const shape = f.big ? BIG : SMALL, n = shape.length, c0 = Math.round(f.x / cw);
-      const kind0 = f.user ? 2 : 0;
-      for (let k = 0; k < n; k++) {
-        const r = f.row - (n - 1 - k), s = shape[k];
+      const shape = f.big ? BIG : SMALL, nn = shape.length, c0 = Math.round(f.x / cw);
+      // Wake behind the stern and a warm smear of window light below the hull.
+      const wr = f.row + 1;
+      for (let kk = 1; kk <= 14; kk++) {
+        const c = f.dir > 0 ? c0 - kk : c0 + f.L - 1 + kk;
+        if (c < 0 || c >= cols) continue;
+        const a = 1 - kk / 15, i = f.row * cols + c;
+        if (hash2(c * 3, (skyT * 5) | 0) < 0.3 + 0.5 * a) { CR[i] += 60 * a; CG[i] += 80 * a; CB[i] += 100 * a; CK[i] = kk < 4 ? C['~'] : C['-']; }
+      }
+      if (wr < rows) for (let j = 1; j < f.L - 1; j++) {
+        const c = c0 + j;
+        if (c >= 0 && c < cols) { const i = wr * cols + c; CR[i] += 70; CG[i] += 54; CB[i] += 30; if (hash2(c, (skyT * 6) | 0) < 0.5) CK[i] = C['-']; }
+      }
+      for (let kk = 0; kk < nn; kk++) {
+        const r = f.row - (nn - 1 - kk), s = shape[kk];
         if (r <= hr) continue;
         for (let j = 0; j < s.length; j++) {
           const chs = s[j], c = c0 + j;
           if (chs === ' ' || c < 0 || c >= cols) continue;
-          const idx = r * cols + c;
-          if (chs === 'o') put(idx, C_o, P_FERRY_W, 0.85 + 0.15 * hash2(j, (skyT * 2) | 0), kind0 | 1);
-          else if (chs === '#') put(idx, C_HASH, P_FUNNEL, 0.9, kind0);
-          else put(idx, ci(chs), P_FERRY, 0.82, kind0);
-        }
-      }
-      // Wake behind the stern and a warm smear of window light below the hull.
-      const wr = f.row + 1;
-      if (wr < rows) {
-        for (let j = 0; j < f.L; j++) {
-          const c = c0 + j;
-          if (c >= 0 && c < cols && hash2(c, (skyT * 6) | 0) < 0.55) put(wr * cols + c, C_DASH, P_FERRY_W, 0.35, kind0);
-        }
-        for (let k = 1; k <= 12; k++) {
-          const c = f.dir > 0 ? c0 - k : c0 + f.L - 1 + k;
-          if (c < 0 || c >= cols) continue;
-          const a = 1 - k / 13;
-          if (hash2(c * 3, (skyT * 5) | 0) < 0.3 + 0.5 * a) put(f.row * cols + c, k < 4 ? C_TILDE : C_DASH, P_RIP, 0.25 + 0.4 * a, kind0);
-          if (k > 2 && hash2(c + 9, (skyT * 4) | 0) < 0.4 * a && wr < rows) put(wr * cols + c, C_TILDE, P_RIP, 0.2 + 0.25 * a, kind0);
+          if (chs === 'o') putC(c, r, FERRY_W, 0.85 + 0.15 * hash2(j, (skyT * 2) | 0), C['o'], 170, 5);
+          else if (chs === '#') putC(c, r, FUNNEL, 0.9, C['#'], 60, 5);
+          else putC(c, r, FERRY, 0.8, ci(chs), 0, 5);
         }
       }
     }
@@ -897,15 +1117,15 @@
 
   // ---------- Seagulls: a few circling in the floodlight, and tapped flocks ----------
   let gulls = [], flock = [];
-  const gullChar = ph => { const s = Math.sin(ph); return s > 0.35 ? C_v : s < -0.35 ? C_CARET : C_DASH; };
+  const gullChar = ph => { const s = Math.sin(ph); return s > 0.35 ? C['v'] : s < -0.35 ? C['^'] : C['-']; };
   function spawnFlock(x, y) {
-    const dir = x < W / 2 ? 1 : -1, sp = W / 7 * (reduced ? 0.5 : 1), n = 7 + ((Math.random() * 3) | 0);
-    for (let k = 0; k < n; k++) {
+    const dir = x < W / 2 ? 1 : -1, sp = W / 7 * (reduced ? 0.5 : 1), nn = 7 + ((Math.random() * 3) | 0);
+    for (let k = 0; k < nn; k++) {
       const rank = (k + 1) >> 1, side = k & 1 ? 1 : -1;
       flock.push({ x: x - dir * rank * 2.4 * cw, y: y + side * rank * 0.9 * ch, vx: dir * sp * (0.95 + 0.1 * Math.random()),
-        vy: -sp * (0.08 + 0.08 * Math.random()), ph: Math.random() * 6.283, fl: 7 + Math.random() * 3, age: 0 });
+        vy: -sp * (0.08 + 0.08 * Math.random()), ph: Math.random() * 6.283, age: 0 });
     }
-    music('event', 'gulls', { x: x / W, n });
+    music('event', 'gulls', { x: x / W, n: nn });
   }
   function updateFlock(dt) {
     for (const g of flock) { g.age += dt; g.x += g.vx * dt; g.y += (g.vy + Math.sin(g.age * 2 + g.ph) * ch * 0.6) * dt; }
@@ -916,11 +1136,11 @@
       const a = reduced ? 1 : smooth((t - T.GULL) / 1.5);
       for (const g of gulls) {
         const ang = skyT * g.w + g.ph;
-        const x = g.cx + g.rx * Math.cos(ang) + SH[1] * cw, y = g.cy + g.ry * Math.sin(ang * 1.7);
-        if (y < yH - 2 * ch) putXY(x, y, gullChar(skyT * (reduced ? 2 : g.w > 0 ? 6 : 5) + g.ph * 3), P_GULL, 0.5 * a, 0);
+        const x = g.cx + g.rx * Math.cos(ang) + SH[g.L] * cw, y = g.cy + g.ry * Math.sin(ang * 1.7);
+        putXY(x, y, GULL, 0.62 * a * fadeA, gullChar(skyT * (reduced ? 2 : g.w > 0 ? 6 : 5) + g.ph * 3), 0);
       }
     }
-    for (const g of flock) putXY(g.x, g.y, gullChar(g.age * 9 + g.ph), P_GULL, 0.85, 2);
+    for (const g of flock) putXY(g.x, g.y, GULL, 0.9, gullChar(g.age * 9 + g.ph), 40);
   }
 
   // ---------- Shooting stars ----------
@@ -939,87 +1159,71 @@
   function drawShooters() {
     for (const s of shooters) {
       const a = 1 - s.age / s.life, sp = Math.hypot(s.vx, s.vy), ux = s.vx / sp, uy = s.vy / sp;
-      const chr = ux * uy > 0 ? C_BS : C_SL;
-      for (let k = 0; k < 12; k++) {
+      const chr = ux * uy > 0 ? C['\\'] : C['/'];
+      for (let k = 11; k >= 0; k--) {
         const x = s.x - ux * k * cw * 0.9, y = s.y - uy * k * cw * 0.9;
-        if (y >= yH - ch) continue;
-        putXY(x, y, k === 0 ? C_STAR : k < 4 ? chr : C_DOT, k === 0 ? P_WHITE : P_STAR, a * (1.1 - k * 0.08), k === 0 ? 3 : 2);
+        if (y >= yH - ch * 6) continue;
+        putXY(x, y, [230, 236, 255], a * (1 - k * 0.07), k === 0 ? C['*'] : k < 4 ? chr : C['.'], 200 * a * (1 - k / 12));
       }
     }
   }
 
   // ---------- Drawing ----------
-  // Bucket by colour so fillStyle changes once per colour, not once per cell.
-  function drawCells(alpha) {
+  // Quantise, bucket by colour and draw; fill the backing and glow images.
+  function drawCells() {
+    const bd = bImg.data, ed = eImg.data;
     counts.fill(0);
-    for (let i = 0; i < nT; i++) counts[ccol[touched[i]]]++;
+    let nl = 0;
+    for (let i = 0; i < n; i++) {
+      const R = CR[i], G = CG[i], B = CB[i];
+      const r = Math.min(255, R * 1.22 + 6), g = Math.min(255, G * 1.22 + 6), b = Math.min(255, B * 1.22 + 6);
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      keys[i] = key; counts[key]++;
+      if (CK[i]) nl++;
+      const j = i * 4;
+      // Backing tiles only behind built masses; sky and water keep a near-black ground so their glyphs read.
+      const lay = LAY[i], bk = lay === 0 ? 0.1 : lay === 6 ? 0.08 : lay === 4 ? 0.12 : lay === 5 ? 0.12 : lay === 7 ? 0.3 : 0.4;
+      bd[j] = R * bk; bd[j + 1] = G * bk; bd[j + 2] = B * bk; bd[j + 3] = 255;
+      const e = EMI[i];
+      if (e) { const s = e / 255; ed[j] = Math.min(255, R) * s; ed[j + 1] = Math.min(255, G) * s; ed[j + 2] = Math.min(255, B) * s; ed[j + 3] = 255; }
+      else { ed[j] = 0; ed[j + 1] = 0; ed[j + 2] = 0; ed[j + 3] = 0; }
+    }
+    letters = nl;
+    bctx.putImageData(bImg, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(back, 0, 0, cols * cw, rows * ch);
+
     let acc = 0;
-    for (let c = 0; c < NCOLOR; c++) { const n = counts[c]; counts[c] = acc; acc += n; }
-    for (let i = 0; i < nT; i++) { const c = touched[i]; order[counts[ccol[c]]++] = c; }
-    let cur = -1, n = 0, fw = -1;
-    for (let i = 0; i < nT; i++) {
-      const c = order[i];
-      if (cchar[c] === C_SP) continue;
-      const f = ckind[c] & 2;
-      if (f !== fw) { fw = f; ctx.globalAlpha = f ? 1 : alpha; }
-      const cc = ccol[c];
-      if (cc !== cur) { cur = cc; ctx.fillStyle = COLSTR[cc]; }
-      const row = (c / cols) | 0;
-      ctx.fillText(CH[cchar[c]], (c - row * cols) * cw, row * ch);
-      n++;
+    for (let c = 0; c < NKEY; c++) { const v = counts[c]; counts[c] = acc; acc += v; }
+    for (let i = 0; i < n; i++) order[counts[keys[i]]++] = i;
+    ctx.textBaseline = 'top';
+    ctx.font = cellFont;
+    let cur = -1;
+    for (let k = 0; k < n; k++) {
+      const i = order[k], ky = keys[i];
+      if (CK[i] === 0) continue;
+      if (ky !== cur) { cur = ky; ctx.fillStyle = colStr(ky); }
+      const row = (i / cols) | 0;
+      ctx.fillText(CH[CK[i]], (i - row * cols) * cw, row * ch);
     }
-    ctx.globalAlpha = 1;
-    letters = n;
-  }
 
-  // Light halos: one pre-rendered radial sprite per palette entry.
-  let halos = [];
-  function makeHalos() {
-    const R = Math.max(6, cw * 2.2);
-    halos = PAL.map(([r, g, b]) => {
-      const c = document.createElement('canvas');
-      c.width = c.height = Math.ceil(R * 2);
-      const x = c.getContext('2d'), gr = x.createRadialGradient(R, R, 0, R, R, R);
-      gr.addColorStop(0, 'rgba(255,255,255,0.7)');
-      gr.addColorStop(0.2, `rgba(${r | 0},${g | 0},${b | 0},0.6)`);
-      gr.addColorStop(0.55, `rgba(${r | 0},${g | 0},${b | 0},0.14)`);
-      gr.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
-      x.fillStyle = gr; x.fillRect(0, 0, c.width, c.height);
-      return c;
-    });
-  }
-  function drawHalos(alpha) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < nT; i++) {
-      const c = touched[i];
-      if (!(ckind[c] & 1) || cchar[c] === C_SP) continue;
-      const img = halos[(ccol[c] / LEVELS) | 0], row = (c / cols) | 0;
-      ctx.globalAlpha = clb[c] * (ckind[c] & 2 ? 1 : alpha) * 0.55;
-      ctx.drawImage(img, (c - row * cols + 0.5) * cw - img.width / 2, (row + 0.5) * ch - img.height / 2);
-    }
-    ctx.restore();
-  }
-
-  // Bloom: shrink the frame, remove the background with 'difference', blur, and add it back on top.
-  const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
-  const GLOW_DIV = 5, GLOW_A = 0.8;
-  function drawGlow() {
-    const gw = Math.ceil(W / GLOW_DIV), gh = Math.ceil(H / GLOW_DIV);
-    if (glow.width !== gw || glow.height !== gh) { glow.width = gw; glow.height = gh; }
-    gctx.setTransform(1, 0, 0, 1, 0, 0);
+    // Bloom from emissive cells, blurred at grid resolution.
+    ectx.putImageData(eImg, 0, 0);
     gctx.globalCompositeOperation = 'copy';
-    gctx.filter = 'blur(2px)';
-    gctx.drawImage(canvas, 0, 0, gw, gh);
+    gctx.filter = 'blur(1.3px)';
+    gctx.drawImage(emis, 0, 0);
     gctx.filter = 'none';
-    gctx.globalCompositeOperation = 'difference';
-    gctx.setTransform(gw / W, 0, 0, gh / H, 0, 0);
-    gctx.fillStyle = bgGrad;
-    gctx.fillRect(0, 0, W, H);
+    hctx.globalCompositeOperation = 'copy';
+    hctx.filter = 'blur(3.5px)';
+    hctx.drawImage(emis, 0, 0);
+    hctx.filter = 'none';
     ctx.save();
+    ctx.imageSmoothingEnabled = true;
     ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = GLOW_A;
-    ctx.drawImage(glow, 0, 0, W, H);
+    ctx.globalAlpha = 0.55;
+    ctx.drawImage(glow, 0, 0, cols * cw, rows * ch);
+    ctx.globalAlpha = 0.45;
+    ctx.drawImage(halo, 0, 0, cols * cw, rows * ch);
     ctx.restore();
   }
 
@@ -1037,8 +1241,8 @@
   }
   function drawTitle(alpha) {
     const tc = titleClock();
-    const n = titleCount(tc);
-    if (!n || alpha < 0.01) return;
+    const nn = titleCount(tc);
+    if (!nn || alpha < 0.01) return;
     const full = TITLE_A + TITLE_B;
     const tf = titleF;
     ctx.save();
@@ -1050,7 +1254,7 @@
     ctx.globalAlpha = alpha;
     ctx.shadowColor = 'rgba(255,170,50,0.95)';
     ctx.shadowBlur = tf * 0.45;
-    for (let k = 0; k < n; k++) {
+    for (let k = 0; k < nn; k++) {
       const s = full[k];
       if (s === ' ') continue;
       const tk = k < TITLE_A.length ? T.TITLE + k * TA_STEP : TB_START + (k - TITLE_A.length) * TB_STEP;
@@ -1060,7 +1264,7 @@
     }
     // Blinking caret while typing and a moment after.
     const doneT = TB_START + TITLE_B.length * TB_STEP;
-    if (!reduced && tc < doneT + 1.6 && (skyT % 0.8) < 0.45) { ctx.fillStyle = '#ffe9bd'; ctx.fillText('_', x0 + n * adv, y); }
+    if (!reduced && tc < doneT + 1.6 && (skyT % 0.8) < 0.45) { ctx.fillStyle = '#ffe9bd'; ctx.fillText('_', x0 + nn * adv, y); }
     // Small Turkish line under the title once it is complete.
     const sub = smooth((tc - doneT - 0.2) / 0.8);
     if (sub > 0) {
@@ -1075,29 +1279,20 @@
   }
 
   function render() {
-    ctx.fillStyle = bgGrad;
+    ctx.fillStyle = '#05070f';
     ctx.fillRect(0, 0, W, H);
-    ctx.textBaseline = 'top';
-    ctx.font = cellFont;
-    const alpha = reduced ? 1 : Math.min(smooth(t / 0.8), 1 - smooth((t - T.FADE) / T.FADE_DUR));
-    stamp++; nT = 0; built = 0; resolving = 0;
+    EMI.fill(0);
+    fadeA = reduced ? 1 : Math.min(smooth(t / 0.8 + 0.2), 1 - smooth((t - T.FADE) / T.FADE_DUR));
     ringA = ringEnv();
-    drawStars();
+    drawSky();
     drawShooters();
-    if (alpha > 0.001) {
-      drawSprites(0, nS);
-      drawCars();
-      drawGulls();
-      drawWater();
-      drawFerries();
-    } else {
-      for (const g of flock) putXY(g.x, g.y, gullChar(g.age * 9 + g.ph), P_GULL, 0.85, 2);
-      drawFerries();
-    }
-    drawCells(alpha);
-    drawHalos(alpha);
-    drawGlow();
-    drawTitle(alpha);
+    drawStructures();
+    drawCars();
+    drawGulls();
+    drawWater();
+    drawFerries();
+    drawCells();
+    drawTitle(fadeA);
   }
 
   // ---------- Loop, HUD, controls ----------
@@ -1105,16 +1300,25 @@
   let par = 0, parTo = 0;
   let frames = 0, fpsT = last, fps = 0, hudT = 0, nextShoot = 6, nextCry = 15;
 
+  // Hint language: ?lang= wins, then saved site preference, then browser.
+  let pref = null;
+  try { pref = new URLSearchParams(location.search).get('lang'); } catch (e) {}
+  if (!pref) { try { pref = localStorage.getItem('lang'); } catch (e) {} }
+  if (!pref) pref = navigator.language || 'en';
+  const zh = String(pref).toLowerCase().startsWith('zh');
+  document.documentElement.lang = zh ? 'zh-Hant' : 'en';
+
   function phaseName() {
-    let s = PHASES[0][1];
-    for (const [a, nm] of PHASES) if (t >= a) s = nm;
-    return s;
+    let p = PHASES[0];
+    for (const q of PHASES) if (t >= q[0]) p = q;
+    return zh ? p[2] : p[1];
   }
   function updateHud(now) {
-    const tail = paused ? 'paused' : `${fps} fps`;
-    const pct = nSolid ? (100 * built / nSolid).toFixed(1) : '0.0';
-    hudEl.textContent = W < 640 ? `${phaseName()}  built ${pct}%  ${tail}`
-      : `phase ${phaseName()}  built ${pct}%  letters ${letters.toLocaleString('en-US')}  ${tail}`;
+    const tail = paused ? (zh ? '暫停' : 'paused') : `${fps} fps`;
+    const pct = (nS ? (100 * built / nS) : 0).toFixed(1) + '%';
+    hudEl.textContent = W < 640 ? `${phaseName()}  ${pct}  ${tail}`
+      : zh ? `階段 ${phaseName()}  完成 ${pct}  字元 ${letters.toLocaleString('en-US')}  ${tail}`
+           : `phase ${phaseName()}  built ${pct}  letters ${letters.toLocaleString('en-US')}  ${tail}`;
     hudT = now;
   }
 
@@ -1169,8 +1373,8 @@
     if (resolving > 0) music('event', 'resolve');
     if (crossed(a, b, T.CABLE)) music('event', 'bridgeOn');
     FLOOD.forEach((f, i) => { if (crossed(a, b, f)) music('event', 'flood', { i }); });
-    const tc = titleClock(), n = titleCount(tc);
-    if (n > typed1) music('event', 'type', { space: (TITLE_A + TITLE_B)[n - 1] === ' ' });
+    const tc = titleClock(), nn = titleCount(tc);
+    if (nn > typed1) music('event', 'type', { space: (TITLE_A + TITLE_B)[nn - 1] === ' ' });
     if (crossed(tc1, tc, TB_START + TITLE_B.length * TB_STEP + 0.1)) music('event', 'titleDone');
     if (crossed(a, b, T.FADE)) music('event', 'fade');
   }
@@ -1187,22 +1391,24 @@
   function onMosque(id, x, y) {
     const g = GEO[id];
     if (!g || !isBuilt((id ? T.BM : T.HS) + 0.6)) return false;
-    const c = x / cw - SH[1], r = y / ch;
+    const c = x / cw - SH[g.L], r = y / ch;
     if (r > hr) return false;
-    if (Math.abs(c - g.kc - 0.5) <= g.half + 0.5 && r >= g.domeTop - 2) return true;
+    const dc = Math.abs(c - g.kc - 0.5);
+    if (dc <= g.body + 0.5 && r >= g.domeTop - 2) return true;     // domes and prayer hall
+    if (dc <= g.half + 0.5 && r >= g.low - 1) return true;          // lower wings and courtyard
     for (const m of g.mins) if (Math.abs(c - m.c - 0.5) <= 1.8 && r >= m.top - 1) return true;
     return false;
   }
   function onGalata(x, y) {
     if (!isBuilt(T.GAL + 0.5)) return false;
-    const c = x / cw - SH[1], r = y / ch;
+    const c = x / cw - SH[lG], r = y / ch;
     return Math.abs(c - kcG - 0.5) <= gwG + 2 && r >= tipG - 1 && r <= hr;
   }
   function onBridge(x, y) {
     if (!isBuilt(T.BRIDGE + 0.8)) return false;
     const c = x / cw - SH[0], r = y / ch;
     if (c < aL - 1 || c > aR + 1) return false;
-    for (const tc of [bL, bR]) if (Math.abs(c - tc - 0.5) <= 2.5 && r >= rBT - 2 && r <= hr) return true;
+    for (const tc of [bL, bR]) if (Math.abs(c - tc - 0.5) <= 2.5 && r >= rBT - 2 && r <= rDk) return true;
     return r >= cableRow(clamp(c, aL, aR)) - 2.2 && r <= rDk + 1.5;
   }
   function ripple(x, y, amp) {
@@ -1214,7 +1420,9 @@
       galT = skyT;
       music('event', 'galata', { x: x / W });
     } else if (onMosque(1, x, y) || onMosque(0, x, y)) {
-      const id = onMosque(1, x, y) ? 1 : 0;
+      // Where the two overlap (phones), the mosque whose centre is nearer the tap wins.
+      const near = k => Math.abs(x / cw - SH[GEO[k].L] - GEO[k].kc) / GEO[k].half;
+      const id = !onMosque(0, x, y) ? 1 : !onMosque(1, x, y) ? 0 : near(0) < near(1) ? 0 : 1;
       washT[id] = skyT;
       music('event', 'wash', { id, x: x / W });
     } else if (onBridge(x, y)) {
@@ -1271,16 +1479,17 @@
     tapAt(e.clientX, e.clientY);
   });
 
-  // Hint language: ?lang= wins, then saved site preference, then browser.
-  let pref = null;
-  try { pref = new URLSearchParams(location.search).get('lang'); } catch (e) {}
-  if (!pref) { try { pref = localStorage.getItem('lang'); } catch (e) {} }
-  if (!pref) pref = navigator.language || 'en';
-  const zh = String(pref).toLowerCase().startsWith('zh');
-  document.documentElement.lang = zh ? 'zh-Hant' : 'en';
+  // Test hook: landmark geometry and tap state.
+  window.__istanbul = {
+    cell: (x, y) => { const i = ((y / ch) | 0) * cols + ((x / cw) | 0); return [CH[CK[i]], LAY[i], CR[i] | 0, CG[i] | 0, CB[i] | 0, EMI[i]].join(' '); },
+    hit: (x, y) => [onGalata(x, y), onMosque(0, x, y), onMosque(1, x, y), onBridge(x, y)].join(','),
+    geo: () => ({ cw, ch, hr, rb, W, H, GEO: GEO.map(g => ({ kc: g.kc, half: g.half, domeTop: g.domeTop, L: g.L })), kcG, gwG, tipG, bL, bR, rBT, rDk }),
+    state: () => `wash=${washT.map(v => (skyT - v).toFixed(1)).join(',')} ring=${(skyT - galT).toFixed(1)} wave=${(skyT - waveT).toFixed(1)} ferries=${ferries.length} flock=${flock.length} shooters=${shooters.length} rips=${rips.length} paused=${paused}`
+  };
+
   // Touch screens have no keyboard, and the full hint would not fit on a phone.
   const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
-  hintEl.textContent = touch ? (zh ? '點清真寺 · 大橋 · 加拉達塔 · 海面 · 天空 · 雙擊暫停' : 'tap mosques · bridge · Galata · sea · sky')
+  hintEl.textContent = touch || innerWidth < 640 ? (zh ? '點清真寺 · 大橋 · 加拉達塔 · 海面 · 天空 · 雙擊暫停' : 'tap mosques · bridge · Galata · sea · sky')
                              : (zh ? '點清真寺灑光 · 點大橋跑彩光 · 點加拉達塔亮燈環 · 點海面開渡輪 · 點天空流星或海鷗 · 雙擊/空白鍵 暫停 · R 重播 · M 音樂'
                                    : 'click a mosque: light · bridge: colour wave · Galata: ring · sea: ferry · sky: star / gulls · double-click / Space pause · R replay · M music');
 
