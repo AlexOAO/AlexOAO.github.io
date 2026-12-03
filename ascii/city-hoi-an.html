@@ -1,0 +1,1547 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ASCII Hội An Lantern Night | Alex Li (李翔緯)</title>
+  <meta name="description" content="Hội An's old town on a full-moon lantern night, drawn entirely with coloured ASCII characters: the Japanese Covered Bridge with its tiled roof and little temple stands in the water, yellow two-storey shophouses with dark tiled roofs and wooden balconies line the riverfront, hundreds of silk lanterns in every colour hang on strings across the street and under every eave, and the Thu Bồn river mirrors them all while sampans and paper candle lanterns drift past. Tap the bridge for its lights and a small bell, a lantern string to make the lanterns sway and brighten, the river to float a candle lantern, a boat to row it across and the sky for moonlight or a rising lantern. Vanilla JS on a single canvas.">
+  <meta name="theme-color" content="#070a18">
+  <link rel="icon" type="image/svg+xml" href="/assets/images/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Inter:wght@400;500;600;800&display=swap">
+  <style>
+    :root {
+      --bg: #0c0b1c;
+      --sky: #070a18;
+      --text: #f7eee2;
+      --muted: #d6bfa0;
+      --accent: #f0a23a;
+      --mono: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    }
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: var(--sky);
+      color: var(--text);
+      font-family: Inter, "Noto Sans TC", system-ui, sans-serif;
+    }
+    canvas {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100vh;
+      height: 100svh;
+      display: block;
+      touch-action: none; /* taps trigger the shows, drags move the parallax and ripple the river */
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      cursor: pointer;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px; height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+    .back {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      z-index: 2;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(240, 162, 58, 0.45);
+      background: rgba(72, 40, 12, 0.4);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      backdrop-filter: blur(4px);
+      transition: background 0.2s, border-color 0.2s;
+    }
+    .back:hover, .back:focus-visible {
+      background: rgba(240, 162, 58, 0.26);
+      border-color: var(--accent);
+      outline: none;
+    }
+    .hud, .hint {
+      position: fixed;
+      z-index: 1;
+      bottom: 12px;
+      color: var(--muted);
+      opacity: 0.8;
+      font: 11px/1.4 var(--mono);
+      white-space: pre;
+      pointer-events: none;
+      max-width: calc(100% - 24px);
+      overflow: hidden;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    }
+    .hud { left: 12px; }
+    .hint {
+      right: 12px;
+      font-family: Inter, "Noto Sans TC", system-ui, sans-serif;
+    }
+    @media (max-width: 640px) {
+      .hud, .hint { font-size: 10px; }
+      .hint { bottom: 30px; } /* stack above the HUD on narrow screens */
+    }
+  </style>
+</head>
+<body>
+  <h1 class="sr-only">ASCII Hội An Lantern Night</h1>
+  <a class="back" href="./">← ASCII</a>
+  <canvas id="c" role="img" aria-label="Animated full-moon night in the old town of Hội An drawn with coloured ASCII characters: the Japanese Covered Bridge with its lit wooden gallery, tiled roof and small temple roof stands over the water, yellow two-storey shophouses with dark tiled roofs, wooden balconies and lit shopfronts line the riverfront, hundreds of round silk lanterns in many colours hang on criss-crossing strings and under the eaves, and the Thu Bồn river mirrors every lantern while wooden sampans and paper candle lanterns drift by, then the title Hội An; tapping the bridge runs its lights and rings a small bell, tapping a lantern string makes the lanterns sway and brighten in a wave, tapping the river floats a candle lantern, tapping a boat rows it across and tapping the sky makes the moon glow or sends up a lantern"></canvas>
+  <div class="hud" id="hud" aria-hidden="true"></div>
+  <div class="hint" id="hint"></div>
+
+<script src="ascii-audio.js"></script>
+<script>
+(() => {
+  'use strict';
+
+  // ---------- Timeline (seconds of scene time, one 24 s loop) ----------
+  const T = {
+    MOON: 0.3, FAR: 0.8,
+    HOUSES: 1.3, HOUSES_DUR: 2.4,      // the riverfront shophouses, left -> right, bottom -> top
+    BRIDGE: 3.8, BRIDGE_DUR: 3.2,      // the Japanese Covered Bridge, bottom -> top
+    LANTERNS: 7.1, LANTERNS_DUR: 2.6,  // bamboo poles, strings and silk lanterns hung (unlit)
+    LIGHTS: 10.2,                      // lanterns light in a wave, windows and shops glow
+    RIVER: 11.4,                       // sampans and candle lanterns on the river
+    REFL: 12.8,
+    TITLE: 15.4,                       // "HOI AN", then " · VIETNAM"
+    HOLD: 18.4,
+    FADE: 21.0, FADE_DUR: 2.4, END: 24.0
+  };
+  const PHASES = [[0, 'sky', '天空'], [T.HOUSES, 'old town', '古鎮'], [T.BRIDGE, 'covered bridge', '來遠橋'], [T.LANTERNS, 'lanterns', '燈籠'],
+    [T.LIGHTS, 'lights', '點燈'], [T.RIVER, 'thu bon river', '秋盆河'], [T.REFL, 'reflections', '倒影'], [T.HOLD, 'hold', '停留'], [T.FADE, 'fade', '淡出']];
+  const TITLE_A = 'HOI AN', TITLE_B = ' · VIETNAM';
+  const TA_STEP = 0.16, TB_START = T.TITLE + 1.2, TB_STEP = 0.11;
+
+  const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const T_START = reduced ? T.HOLD + 0.5 : 0;   // reduced motion: open (and stay) on the finished night view
+  const RES = 0.45;                             // seconds a cell spends as scrambled glyphs before it resolves
+  const MONO = 'Menlo, Consolas, "DejaVu Sans Mono", monospace';
+  const music = (fn, ...a) => window.AsciiAudio && AsciiAudio[fn](...a);
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  // Stateless integer hash -> [0, 1).
+  function hash2(a, b) {
+    let h = Math.imul(a ^ Math.imul(b, 0x9E3779B1), 0x85EBCA6B);
+    h ^= h >>> 13; h = Math.imul(h, 0xC2B2AE35); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const smooth = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+  function vnoise(x, y) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    let fx = x - xi, fy = y - yi;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+    return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
+  }
+
+  // ---------- Water / sky texture: tileable value-noise fbm ----------
+  const CNX = 256, CNY = 64;
+  const NOISE = new Float32Array(CNX * CNY);
+  (function buildNoise() {
+    const r = mulberry32(211);
+    let amp = 1, tot = 0;
+    for (let o = 0; o < 5; o++) {
+      const gx = 6 << o, gy = Math.min(3 << o, 32);
+      const lat = new Float32Array(gx * gy);
+      for (let i = 0; i < lat.length; i++) lat[i] = r();
+      for (let y = 0; y < CNY; y++) {
+        const fy = y / CNY * gy, y0 = fy | 0, ty = smooth(fy - y0), y1 = (y0 + 1) % gy;
+        for (let x = 0; x < CNX; x++) {
+          const fx = x / CNX * gx, x0 = fx | 0, tx = smooth(fx - x0), x1 = (x0 + 1) % gx;
+          const a = lat[y0 * gx + x0], b = lat[y0 * gx + x1], c = lat[y1 * gx + x0], d = lat[y1 * gx + x1];
+          NOISE[y * CNX + x] += amp * (a + (b - a) * tx + (c - a + (a - b - c + d) * tx) * ty);
+        }
+      }
+      tot += amp; amp *= 0.5;
+    }
+    let lo = 1e9, hi = -1e9;
+    for (let i = 0; i < NOISE.length; i++) { const v = NOISE[i] / tot; NOISE[i] = v; if (v < lo) lo = v; if (v > hi) hi = v; }
+    for (let i = 0; i < NOISE.length; i++) NOISE[i] = (NOISE[i] - lo) / (hi - lo);
+  })();
+  function noise(u, v) {
+    u = (u - Math.floor(u)) * CNX; v = (v - Math.floor(v)) * CNY;
+    const x0 = u | 0, y0 = v | 0, fx = u - x0, fy = v - y0;
+    const x1 = (x0 + 1) & (CNX - 1), y1 = (y0 + 1) & (CNY - 1), r0 = y0 * CNX, r1 = y1 * CNX;
+    const a = NOISE[r0 + x0], b = NOISE[r0 + x1], c = NOISE[r1 + x0], d = NOISE[r1 + x1];
+    return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
+  }
+
+  // ---------- Glyphs ----------
+  const CH = [' '];
+  const ci = s => { let i = CH.indexOf(s); if (i < 0) { CH.push(s); i = CH.length - 1; } return i; };
+  const set = s => Uint8Array.from([...s].map(ci));
+  const G_WATER = set('_-~=~-.~');
+  const G_RES = set('01#%&*+=?/\\$@x');
+  const C = {};
+  for (const s of '.:-_=~+*^/\\|#()[]<>AHoOix\'`,!nM%@&v{};0"uwU') C[s] = ci(s);
+
+  // ---------- Colours [r, g, b] ----------
+  const WHITE = [255, 255, 255], GOLD = [255, 196, 84], GOLD_HI = [255, 236, 176];
+  const FAR = [26, 44, 46], FAR_WIN = [255, 186, 110];
+  // Hội An shophouses: mustard / ochre lime-wash, a few sage or blue-grey; dark yin-yang tile roofs; wooden fronts.
+  const FAC = [[232, 178, 64], [238, 190, 84], [222, 164, 58], [236, 186, 106], [214, 168, 76], [232, 178, 64], [150, 168, 140], [124, 150, 168]];
+  const TILE = [98, 74, 66], TILE_E = [196, 140, 104], WOOD = [118, 72, 44], WOOD_D = [74, 44, 30], TEAL = [64, 128, 128];
+  const SHOP = [255, 196, 112], WINC = [[255, 204, 124], [255, 222, 168], [255, 178, 96]], SIGN_INK = [255, 210, 120];
+  const BAMBOO = [128, 112, 70], CORD = [84, 66, 56];
+  // Silk lanterns: weighted towards red, orange and yellow.
+  const LANTC = [[255, 52, 40], [255, 132, 36], [255, 206, 64], [255, 52, 40], [255, 84, 168], [176, 96, 255], [70, 152, 255],
+    [72, 214, 120], [255, 132, 36], [255, 70, 60], [255, 206, 64], [255, 120, 196]];
+  const LEAF = [20, 48, 40], LEAF_L = [80, 104, 58], TRUNK = [80, 62, 50], FAIRY = [255, 222, 150];
+  const STONE = [150, 138, 124], PAVE = [70, 62, 66], KERB = [132, 122, 118];
+  // The Covered Bridge: lacquered wood, warm gallery, dark tiles, a red temple.
+  const BR_WOOD = [168, 70, 44], BR_D = [104, 46, 34], BR_DECK = [236, 172, 92], BR_IN = [255, 190, 104], BR_HOT = [255, 222, 150];
+  const TPL_R = [176, 58, 40], TPL_IN = [255, 200, 112];
+  const RIP = [255, 214, 160], STARC = [214, 216, 255];
+  const HULL = [92, 60, 42], CANOPY = [150, 118, 72], ROWER = [70, 56, 50];
+  const sc = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+  const mixc = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+
+  // Colour keys: 5 bits per channel, so fillStyle changes once per quantised colour.
+  const NKEY = 32768;
+  const COLSTR = new Array(NKEY);
+  const colStr = k => COLSTR[k] || (COLSTR[k] = `rgb(${(k >> 10) * 8 + 4},${((k >> 5) & 31) * 8 + 4},${(k & 31) * 8 + 4})`);
+  const counts = new Uint32Array(NKEY);
+
+  // ---------- Canvas, grid, layout ----------
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const hudEl = document.getElementById('hud');
+  const hintEl = document.getElementById('hint');
+  const back = document.createElement('canvas'), bctx = back.getContext('2d', { willReadFrequently: true });
+  const emis = document.createElement('canvas'), ectx = emis.getContext('2d', { willReadFrequently: true });
+  const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
+  const halo = document.createElement('canvas'), hctx = halo.getContext('2d');
+  let bImg = null, eImg = null;
+
+  let W = 0, H = 0, fs = 9, cw = 5, ch = 10, cols = 0, rows = 0, NC = 0, hr = 0, yH = 0, rb = 0, port = false, calmR = 0;
+  let Sw = 0, sx0 = 0, cellFont = '';
+  let CR, CG, CB, CK, EMI, LAY, HSH, keys, order, WB;
+  let needResize = true, dirty = true;
+  let moonX = 0, moonY = 0, moonR = 0;
+  const U = u => sx0 + u * Sw;            // stage fraction -> px
+  const colU = u => Math.round(U(u) / cw);
+
+  // Landmark geometry (cells).
+  let kcB = 0, hb = 20, bL = 0, bR = 0, rB = 0, brTop = 0, tplTop = 0;      // Covered Bridge
+  let houseTop = 0, canopyTop = 0, gfR = 6, evR = 2, ufR = 5, rfR = 4;
+  let lants = [], poles = [];
+  let nS = 0, sC, sR, sCh, sRr, sGg, sBb, sE, sGrp, sT0, sOn, sL, sX, sY, sF;
+
+  const G_STATIC = 0, G_WIN = 1, G_PATH = 5, G_TREE = 6, G_BR = 8, G_FLOOD = 12, G_CORD = 13;
+  const F_EDGE = 1, F_IN = 2, F_TIP = 4, F_TW = 8, F_DECK = 16;
+
+  function resize() {
+    needResize = false;
+    W = canvas.clientWidth || innerWidth;
+    H = canvas.clientHeight || innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    fs = clamp(Math.round(Math.min(W, H * 1.2) / 116), 7, 11);
+    cellFont = `${fs}px ${MONO}`;
+    ctx.font = cellFont;
+    cw = ctx.measureText('M').width || fs * 0.6;
+    ch = Math.round(fs * 1.15);
+    cols = Math.ceil(W / cw);
+    rows = Math.ceil(H / ch);
+    NC = cols * rows;
+    port = W / H < 0.9;
+    hr = Math.round(H * (port ? 0.62 : 0.64) / ch);
+    yH = hr * ch;
+    rb = hr - 3;
+    calmR = Math.floor((H - (port ? 50 : 32)) / ch);
+    Sw = Math.min(W, H * 1.75);
+    sx0 = (W - Sw) / 2;
+
+    CR = new Float32Array(NC); CG = new Float32Array(NC); CB = new Float32Array(NC);
+    CK = new Uint8Array(NC); EMI = new Uint8Array(NC); LAY = new Uint8Array(NC);
+    keys = new Uint16Array(NC); order = new Int32Array(NC);
+    HSH = new Uint8Array(NC); WB = new Int16Array(cols);
+    const r = mulberry32(77);
+    for (let i = 0; i < NC; i++) HSH[i] = (r() * 256) | 0;
+    back.width = cols; back.height = rows; bImg = bctx.createImageData(cols, rows);
+    emis.width = cols; emis.height = rows; eImg = ectx.createImageData(cols, rows);
+    glow.width = cols; glow.height = rows; halo.width = cols; halo.height = rows;
+
+    buildScene();
+    dirty = true;
+  }
+
+  // ---------- Scene construction ----------
+  let A = null;
+  function add(L, c, r, g, rgb, e, grp, t0, on, x, y, f) {
+    if (c < -8 || c >= cols + 8 || r < 0 || r >= rows) return;
+    A.c.push(c); A.r.push(r); A.g.push(g); A.R.push(rgb[0]); A.G.push(rgb[1]); A.B.push(rgb[2]); A.e.push(e || 0);
+    A.grp.push(grp); A.t0.push(t0); A.on.push(on || 0); A.l.push(L); A.x.push(x || 0); A.y.push(y || 0); A.f.push(f || 0);
+  }
+  // Settle a range of cells bottom -> top over [T0, T0 + DUR], with a little scatter.
+  function settle(i0, T0, DUR) {
+    let lo = 1e9, hi = -1e9;
+    for (let i = i0; i < A.c.length; i++) { if (A.r[i] < lo) lo = A.r[i]; if (A.r[i] > hi) hi = A.r[i]; }
+    for (let i = i0; i < A.c.length; i++) A.t0[i] = T0 + DUR * (0.85 * (hi - A.r[i]) / Math.max(1, hi - lo) + 0.12 * hash2(i, 5));
+    return lo;
+  }
+  // A silk lantern (drawn live so it can sway): size 0 a dot, 1 a round '(O)', 2 a big diamond.
+  function lantern(c, r, sz, ly, t0, on, br, u) {
+    const k = (hash2(c * 13 + r, sz * 7 + ly) * LANTC.length) | 0;
+    lants.push({ c, r, sz, ly, t0, on, br: !!br, u: u || 0, p: LANTC[k], ph: hash2(c, r * 3) });
+  }
+
+  function buildScene() {
+    A = { c: [], r: [], g: [], R: [], G: [], B: [], e: [], grp: [], t0: [], on: [], l: [], x: [], y: [], f: [] };
+    lants = []; poles = [];
+    kcB = colU(port ? 0.5 : 0.3);
+    rB = hr + 2;
+    moonX = U(port ? 0.78 : 0.4); moonY = H * (port ? 0.075 : 0.1);
+    moonR = Math.max(ch * 1.6, Math.min(W, H) * 0.036);
+    const s = port ? W * 0.52 : Sw * 0.26;
+    hb = Math.max(10, Math.round(s / 2 / cw));
+    bL = kcB - hb; bR = kcB + hb;
+
+    const hS = port ? Math.min(H * 0.17, W * 0.42) : H * 0.22;
+    gfR = Math.max(4, Math.round(0.33 * hS / ch)); evR = 2; ufR = Math.max(3, Math.round(0.27 * hS / ch)); rfR = Math.max(2, Math.round(0.17 * hS / ch));
+    buildFar();
+    buildBack();
+    buildHouses();
+    buildStreet();
+    buildCanopy();
+    buildBridge(port ? W * 0.85 : Sw * 0.5);
+
+    nS = A.c.length;
+    sC = Int16Array.from(A.c); sR = Int16Array.from(A.r); sCh = Uint8Array.from(A.g);
+    sRr = Float32Array.from(A.R); sGg = Float32Array.from(A.G); sBb = Float32Array.from(A.B); sE = Uint8Array.from(A.e.map(v => clamp(v, 0, 255)));
+    sGrp = Uint8Array.from(A.grp); sT0 = Float32Array.from(A.t0); sOn = Float32Array.from(A.on); sL = Uint8Array.from(A.l);
+    sX = Float32Array.from(A.x); sY = Float32Array.from(A.y); sF = Uint8Array.from(A.f);
+    A = null;
+  }
+
+  // Edge glyph that follows a fractional line yf (rows) instead of the grid.
+  function edgeGlyph(yf, c) {
+    const y0 = yf(c), top = Math.round(y0), rf = y0 - (top - 0.5), sl = yf(c + 0.5) - yf(c - 0.5);
+    if (Math.abs(sl) < 0.3) return rf < 0.34 ? C["'"] : rf > 0.66 ? C['.'] : C['-'];
+    if (Math.abs(sl) < 1.3) return sl < 0 ? C['/'] : C['\\'];
+    return sl < 0 ? C['('] : C[')'];
+  }
+
+  // A tree: a round crown of dark foliage, lit from below, with optional fairy lights.
+  function tree(L, cx, bottom, hw, hh, trunkTo, t0, grp, lights) {
+    const cy = bottom - (hh - 1) / 2;
+    for (let r = bottom - hh + 1; r <= bottom; r++) for (let d = -hw - 1; d <= hw + 1; d++) {
+      const dx = d / (hw + 0.5), dy = (r - cy) / (hh / 2 + 0.3);
+      const e = dx * dx + dy * dy + (hash2(cx * 7 + d, r) - 0.5) * 0.3;
+      if (e > 1) continue;
+      const lowF = (r - (bottom - hh + 1)) / Math.max(1, hh - 1);
+      const tj = t0 + (bottom - r) * 0.03 + hash2(cx + d, r) * 0.15;
+      if (lights && hash2(cx + d * 13, r * 7) > 0.93) { add(L, cx + d, r, C['.'], FAIRY, 110, G_TREE, tj, 0, 0, 0, F_TW); continue; }
+      const k = 0.8 + 0.35 * (vnoise((cx + d) * 0.5, r * 0.6) - 0.5) + 0.2 * (1 - e) + 0.15 * (d < 0 ? 1 : -0.5) / 2;
+      const col = mixc(sc(LEAF, k), LEAF_L, 0.5 * Math.pow(lowF, 2.2));
+      add(L, cx + d, r, C['%'], col, 0, grp || G_TREE, tj);
+    }
+    for (let r = bottom + 1; r <= trunkTo; r++) add(L, cx, r, C['|'], TRUNK, 0, grp || G_TREE, t0);
+  }
+
+  // The far bank: a hazy band of old trees and distant roofs behind the town.
+  function buildFar() {
+    const farF = c => hr - H * (0.25 + 0.07 * vnoise(c * 0.05, 3.3) + 0.025 * vnoise(c * 0.21, 7.1)) / ch;
+    for (let c = -8; c < cols + 8; c++) {
+      const n2 = vnoise(c * 0.21, 7.1);
+      const top = Math.round(farF(c));
+      for (let r = top; r <= rb; r++) {
+        const t0 = T.FAR + clamp(c / cols, 0, 1) * 0.9 + hash2(c, r) * 0.15;
+        const k = 0.6 + 0.35 * vnoise(c * 0.4, r * 0.5) - 0.2 * Math.min(1, (r - top) / 10);
+        if (r === top) { add(0, c, r, edgeGlyph(farF, c), sc(FAR, 1.3), 0, G_STATIC, t0); continue; }
+        if (hash2(c * 5, r) < 0.012 && r > top + 2) { add(0, c, r, C['.'], FAR_WIN, 40, G_WIN, t0, T.LIGHTS - 1 + hash2(c, r) * 2, 0, hash2(r, c)); continue; }
+        add(0, c, r, C['%'], sc(FAR, k), 0, G_STATIC, t0);
+      }
+    }
+  }
+
+  // The second row of houses and old trees, rising just above the riverfront roofs.
+  function buildBack() {
+    const rnd = mulberry32(404);
+    const frontTop = rb - gfR - evR - ufR - rfR;
+    let c = -8;
+    while (c < cols + 8) {
+      const w = (port ? 6 : 8) + ((rnd() * (port ? 5 : 7)) | 0), c1 = c + w - 1, mid = c + w / 2;
+      const nearBridge = mid > bL - 4 && mid < bR + 4;
+      if (nearBridge || rnd() < 0.15) {
+        // An old tree: banyans and bodhi trees stand behind the bridge, varied in size.
+        const hw = Math.max(3, Math.round(w * (0.45 + 0.5 * rnd()))), hh = Math.max(5, Math.round(H * (nearBridge ? 0.07 + 0.08 * rnd() : 0.05 + 0.04 * rnd()) / ch));
+        tree(0, Math.round(mid + (rnd() - 0.5) * 3), frontTop + (nearBridge ? 6 + ((rnd() * 4) | 0) : 2), hw, hh, rb, T.FAR + 0.4 + clamp(c / cols, 0, 1) * 0.8, G_TREE, !nearBridge && rnd() < 0.5);
+        c += nearBridge ? Math.max(4, Math.round(w * 0.7)) : w; continue;
+      }
+      const top = frontTop - 1 - ((rnd() * (port ? 3 : 5)) | 0);
+      const fac = FAC[(rnd() * 6) | 0], tone = 0.3 + 0.08 * rnd();
+      const tH = y => T.FAR + 0.5 + clamp(c / cols, 0, 1) * 1.2 + (rb - y) * 0.02 + hash2(c, y) * 0.1;
+      for (let x = c; x <= c1; x++) {
+        add(0, x, top - 1, x === c ? C['/'] : x === c1 ? C['\\'] : C['='], sc(TILE_E, 0.45), 0, G_STATIC, tH(top - 1));
+        add(0, x, top - 2, x === c || x === c1 ? C['_'] : C['#'], sc(TILE, 0.6 + 0.15 * (x & 1)), 0, G_STATIC, tH(top - 2));
+      }
+      add(0, c, top - 3, C['~'], sc(TILE_E, 0.4), 0, G_STATIC, tH(top - 3)); add(0, c1, top - 3, C['~'], sc(TILE_E, 0.4), 0, G_STATIC, tH(top - 3));
+      for (let x = c + 1; x < c1; x++) add(0, x, top - 3, C['='], sc(TILE, 0.75), 0, G_STATIC, tH(top - 3));
+      const litRow = rnd() < 0.7;
+      for (let y = top; y <= rb; y++) for (let x = c; x <= c1; x++) {
+        const win = x > c && x < c1 && (x - c) % 3 !== 0 && (y - top) % 3 === 1;
+        if (win) add(0, x, y, C['#'], WINC[(x + y) % 3], 60, G_WIN, tH(y), litRow && hash2(x, y) < 0.7 ? T.LIGHTS + rnd() * 2 : 1e9, 0, rnd());
+        else add(0, x, y, C['#'], sc(fac, tone * (x - c < w / 2 ? 1 : 0.8) * (0.92 + 0.12 * vnoise(x * 0.5, y * 0.5))), 0, G_STATIC, tH(y));
+      }
+      if (rnd() < 0.5) lantern(c + 2 + ((rnd() * (w - 4)) | 0), top + 1, 0, 0, tH(top), T.LIGHTS + rnd());
+      c += w;
+    }
+  }
+
+  // ---- The riverfront shophouses: two storeys, mustard walls, dark tiled roofs, wooden balconies, lanterns ----
+  const SIGN_WORDS = ['TRA', 'CAFE', 'SILK', 'LANTERN', 'TAILOR', 'TEA', 'ART', 'BANH MI', 'CAO LAU', 'GOM', 'LUA', 'DEN LONG'];
+  function buildHouses() {
+    const rnd = mulberry32(1606);
+    houseTop = rb;
+    let c = -6, k = 0;
+    while (c < cols + 6) {
+      const w = (port ? 7 : 9) + ((rnd() * (port ? 5 : 8)) | 0), c1 = c + w - 1, mid = c + w / 2;
+      const low = mid > bL - 3 && mid < bR + 3;                 // behind the bridge: single-storey, so the bridge reads clearly
+      const uf = low ? 0 : ufR + (rnd() < 0.3 ? 1 : 0), rf = low ? Math.max(2, rfR - 1) : rfR + (rnd() < 0.3 ? 1 : 0);
+      const fac = FAC[(rnd() * FAC.length) | 0], tone = (0.7 + 0.12 * rnd()) * (low ? 0.7 : 1);
+      const gTop = rb - gfR + 1;
+      const uBot = gTop - evR - 1, uTop = uBot - uf + 1;
+      const rE = (uf ? uTop : gTop - evR) - 1, top = rE - rf;
+      const t0b = T.HOUSES + clamp(c / cols, 0, 1) * T.HOUSES_DUR * 0.62;
+      const tH = y => t0b + (rb - y) / Math.max(1, rb - top + 2) * T.HOUSES_DUR * 0.3 + hash2(c, y) * 0.08;
+      const wallC = (x, y) => {
+        const n = vnoise(x * 0.45, y * 0.6), side = x - c < w / 2 ? 1.06 : 0.86;
+        const col = sc(fac, tone * side * (0.9 + 0.2 * n));
+        return n > 0.74 ? mixc(col, sc([110, 104, 70], tone), 0.35) : col;   // weathered patches on the lime-wash
+      };
+      const P = (x, y, g, col, e, grp, on, f) => add(1, x, y, g, col, e || 0, grp || G_STATIC, tH(y), on || 0, 0, hash2(x, y), f || 0);
+      // Ground floor: an open lit shop (lanterns for sale), or closed wooden doors with lit slits.
+      const word = SIGN_WORDS[k % SIGN_WORDS.length];
+      const shop = rnd() < 0.72, sign = !low && word.length <= w - 2 && rnd() < 0.4, eaveL = !sign && rnd() < 0.85;
+      const shopOn = T.LIGHTS + rnd() * 1.4, doorC = rnd() < 0.4 ? TEAL : WOOD;
+      if (sign) k++;
+      const c0 = c + 1 + ((w - 2 - word.length) >> 1);
+      for (let y = gTop; y <= rb; y++) for (let x = c; x <= c1; x++) {
+        if (x === c || x === c1) { P(x, y, C['#'], sc(wallC(x, y), 0.8)); continue; }
+        if (sign && y === gTop) {
+          const j = x - c0;
+          if (j >= 0 && j < word.length && word[j] !== ' ') P(x, y, ci(word[j]), SIGN_INK, 150, G_WIN, shopOn);
+          else P(x, y, C['='], WOOD_D);
+          continue;
+        }
+        if (shop) {
+          if ((x - c) % 5 === 0) { P(x, y, C['|'], WOOD_D); continue; }
+          const hh = hash2(x * 7, y * 3);
+          if (y < rb - 1 && y > gTop && hh < 0.08) { P(x, y, C['o'], LANTC[(hh * 97 | 0) % LANTC.length], 130, G_WIN, shopOn); continue; }
+          P(x, y, C['#'], sc(SHOP, 0.82 + 0.18 * hh), 90, G_WIN, shopOn);
+        } else {
+          const slit = (x - c) % 3 === 0;
+          if (slit) P(x, y, C[':'], sc(SHOP, 0.8), 60, G_WIN, shopOn);
+          else P(x, y, C['#'], sc(doorC, 0.7 + 0.1 * (y & 1)));
+        }
+      }
+      // Lower tiled eave between the storeys, lit warm from below.
+      for (let x = c; x <= c1; x++) {
+        P(x, gTop - 1, x === c ? C['/'] : x === c1 ? C['\\'] : C['='], sc(TILE_E, 0.85), 30);
+        for (let j = 2; j <= evR; j++) P(x, gTop - j, C['#'], sc(TILE, 0.7 + 0.2 * (x & 1)));
+      }
+      if (eaveL) for (let x = c + 2; x < c1 - 1; x += port ? 4 : 5) lantern(x, gTop, port ? 1 : 2, 1, tH(gTop), T.LIGHTS + 0.3 + rnd() * 1.4);
+      // Upper storey: wooden windows with shutters, a balcony rail.
+      if (uf) {
+        const balc = rnd() < 0.6, nW = w >= 12 ? 3 : 2;
+        const wins = []; for (let j = 0; j < nW; j++) wins.push(Math.round(c + (j + 0.5) * w / nW));
+        const lit = rnd() < 0.75, wp = WINC[(rnd() * 3) | 0], shut = rnd() < 0.45 ? TEAL : WOOD;
+        for (let y = uTop; y <= uBot; y++) for (let x = c; x <= c1; x++) {
+          if (x === c || x === c1) { P(x, y, C['#'], sc(wallC(x, y), 0.8)); continue; }
+          if (balc && y === uBot) { P(x, y, C['='], mixc(sc(WOOD_D, 1.5), SHOP, 0.12), 0); continue; }
+          let done = false;
+          if (y > uTop && y < uBot + (balc ? 0 : 1)) for (const wx of wins) {
+            const d = x - wx;
+            if (d === -1 || d === 2) { P(x, y, C['|'], sc(shut, 0.9)); done = true; break; }
+            if (d === 0 || d === 1) { P(x, y, C['#'], wp, 80, G_WIN, lit ? T.LIGHTS + rnd() * 2 : 1e9); done = true; break; }
+          }
+          if (!done) P(x, y, C['#'], wallC(x, y));
+        }
+        if (rnd() < 0.8) for (const wx of wins.slice(0, -1)) lantern(Math.round(wx + w / nW / 2 + 0.5), uTop, 1, 1, tH(uTop), T.LIGHTS + 0.5 + rnd() * 1.4);
+      }
+      // Roof: a front-facing plane of dark yin-yang tiles, a lit eave edge, a ridge with small curled ends.
+      for (let x = c; x <= c1; x++) {
+        P(x, rE, x === c ? C['/'] : x === c1 ? C['\\'] : C['='], sc(TILE_E, 0.7), 20);
+        for (let j = 1; j < rf; j++) P(x, rE - j, C['#'], sc(TILE, (0.62 + 0.22 * (x & 1)) * (0.85 + 0.3 * j / rf) * (low ? 0.8 : 1)));
+        P(x, top, x === c || x === c1 ? C['~'] : C['='], sc(TILE_E, 0.6), 0);
+      }
+      houseTop = Math.min(houseTop, top);
+      c += w;
+    }
+  }
+
+  // The riverfront street and the stone quay above the water.
+  function buildStreet() {
+    for (let c = -8; c < cols + 8; c++) {
+      const t0 = T.HOUSES + 0.4 + clamp(c / cols, 0, 1) * 1.2;
+      const pool = 0.5 + 0.5 * vnoise(c * 0.3, 2);
+      add(1, c, hr - 2, hash2(c, 5) < 0.5 ? C['_'] : C['.'], mixc(PAVE, [255, 190, 110], 0.5 * pool), 20 * pool, G_PATH, t0, T.LIGHTS + clamp(c / cols, 0, 1), 0, pool);
+      add(1, c, hr - 1, C['='], sc(KERB, 0.7 + 0.25 * hash2(c, 9)), 0, G_STATIC, t0);
+    }
+  }
+
+  // ---- Lantern canopy: bamboo poles along the river, criss-crossing strings hung with silk lanterns ----
+  function buildCanopy() {
+    const top = (u, y) => ({ c: colU(u), r: Math.round(H * y / ch) });
+    let groups;
+    if (port) groups = [[top(-0.1, 0.19), top(0.3, 0.17), top(0.7, 0.2), top(1.1, 0.18)]];
+    else groups = [[top(-0.2, 0.22), top(-0.085, 0.2), top(0.03, 0.235), top(0.145, 0.21)],
+      [top(0.455, 0.22), top(0.565, 0.24), top(0.675, 0.19), top(0.785, 0.23), top(0.895, 0.2), top(1.005, 0.235), top(1.12, 0.21)]];
+    canopyTop = rows;
+    const hp = H / ch;
+    // Strings per span: [offset at A, offset at B, sag, lantern size, spacing] (offsets and sag in fractions of H).
+    const SPANS = port
+      ? [[0, 0, 0.022, 1, 4], [0.05, 0.075, 0.025, 2, 6], [0.1, 0.07, 0.022, 1, 4]]
+      : [[0, 0, 0.022, 1, 4], [0.055, 0.085, 0.028, 2, 6], [0.11, 0.08, 0.025, 2, 7], [0.155, 0.155, 0.02, 1, 4]];
+    let si = 0;
+    for (const g of groups) {
+      for (const p of g) {
+        poles.push(p);
+        canopyTop = Math.min(canopyTop, p.r);
+        for (let r = p.r; r <= hr - 2; r++) add(1, p.c, r, r === p.r ? C['+'] : C['|'], sc(BAMBOO, r === p.r ? 1 : 0.62 + 0.15 * ((r & 3) === 0)), 0, G_CORD, T.LANTERNS + clamp(p.c / cols, 0, 1) * 0.6);
+      }
+      for (let i = 0; i + 1 < g.length; i++) {
+        const a = g[i], b = g[i + 1];
+        for (const [oa, ob, sag, sz, sp] of SPANS) {
+          const y0 = a.r + oa * hp, y1 = b.r + ob * hp, S = sag * hp, span = b.c - a.c;
+          const yf = c => y0 + (y1 - y0) * (c - a.c) / span + S * 4 * ((c - a.c) / span) * (1 - (c - a.c) / span);
+          for (let c = a.c + 1; c < b.c; c++) {
+            if (c < -2 || c > cols + 2) continue;
+            const u = clamp(c / cols, 0, 1), t0 = T.LANTERNS + u * T.LANTERNS_DUR * 0.7 + 0.1 * (si % 4);
+            add(1, c, Math.round(yf(c)), edgeGlyph(yf, c), CORD, 0, G_CORD, t0);
+          }
+          const off = 2 + ((hash2(si, 3) * sp) | 0);
+          for (let c = a.c + off; c < b.c - 1; c += sp) {
+            if (c < -2 || c > cols + 2) continue;
+            const u = clamp(c / cols, 0, 1);
+            lantern(c, Math.round(yf(c)) + 1, sz, 1, T.LANTERNS + u * T.LANTERNS_DUR * 0.7 + 0.15 + 0.1 * (si % 4), T.LIGHTS + u * 1.3 + hash2(c, si) * 0.3);
+          }
+          si++;
+        }
+      }
+    }
+  }
+
+  // ---- The Japanese Covered Bridge: a short bridge on stone piers and arches in the water, a level lantern-lit
+  //      gallery under a tiled roof whose eaves sweep up at both ends, and the little temple built out from its middle
+  //      under its own low curved roof with upturned corners and a gilded pearl on the ridge ----
+  function buildBridge(v) {
+    const i0 = A.c.length, span = bR - bL;
+    const archR = Math.max(4, Math.round(0.095 * v / ch)), galR = Math.max(4, Math.round(0.085 * v / ch)), roofR = Math.max(3, Math.round(0.062 * v / ch));
+    const uOf = c => clamp((c - bL) / span, 0, 1);
+    const dRow = rB - archR, deckF = () => dRow;
+    const P = (c, r, g, col, e, f) => add(2, c, r, g, col, e || 0, G_BR, 0, 0, uOf(c), 0, f || 0);
+    const piers = [[0, 0.12], [0.45, 0.55], [0.88, 1]];
+    const post = port ? 4 : 5;
+    const tw = Math.max(3, Math.round(span * 0.13));            // temple half-width
+    brTop = rows;
+    for (let c = bL; c <= bR; c++) {
+      const u = uOf(c);
+      // Substructure: stone piers, arch rings, and the creek's dark water seen through the arches.
+      let pier = false, a0 = 0, a1 = 1;
+      for (let k = 0; k < piers.length; k++) {
+        if (u >= piers[k][0] && u <= piers[k][1]) pier = true;
+        if (k + 1 < piers.length && u > piers[k][1] && u < piers[k + 1][0]) { a0 = piers[k][1]; a1 = piers[k + 1][0]; }
+      }
+      const crown = dRow + 2.2, spring = rB - 0.4;
+      const v0 = (u - a0) / Math.max(1e-3, a1 - a0);
+      const archF = cc => { const vv = clamp(((cc - bL) / span - a0) / Math.max(1e-3, a1 - a0), 0, 1); return spring - (spring - crown) * Math.sqrt(Math.max(0, 1 - (2 * vv - 1) ** 2)); };
+      const ring = Math.round(archF(c));
+      for (let r = dRow + 2; r <= rB; r++) {
+        const n = vnoise(c * 0.5, r * 0.7), warm = Math.exp(-(r - dRow - 2) / 3);
+        const stone = mixc(sc(STONE, 0.55 + 0.25 * n), [230, 160, 96], 0.35 * warm);
+        if (pier || v0 <= 0 || v0 >= 1) { P(c, r, r === rB ? C['_'] : C['#'], stone, 0); continue; }
+        if (r < ring) P(c, r, C['#'], stone, 0);
+        else if (r === ring) P(c, r, edgeGlyph(archF, c), sc(STONE, 1.05), 20, F_EDGE);
+        else { const h = hash2(c, r * 7); P(c, r, h < 0.08 ? C['-'] : C['~'], h < 0.08 ? sc(GOLD, 0.45) : [16, 24, 42], h < 0.08 ? 40 : 0); }
+      }
+      // Deck: a lit timber edge and a lacquered beam.
+      P(c, dRow, C['='], BR_DECK, 80, F_DECK | F_EDGE);
+      P(c, dRow + 1, C['='], BR_D, 20, F_DECK);
+      // Gallery: posts, a rail, the warm interior, the top beam.
+      for (let j = 1; j <= galR; j++) {
+        const r = dRow - j;
+        if ((c - bL) % post === 0) { P(c, r, C['|'], BR_WOOD, 30, F_EDGE); continue; }
+        if (j === galR) { P(c, r, C['='], BR_D, 10); continue; }
+        if (j === 1) { P(c, r, C['='], sc(BR_WOOD, 1.1), 30, F_DECK); continue; }
+        P(c, r, C['#'], sc(BR_IN, 0.74 + 0.22 * vnoise(c * 0.3, r * 0.4)), 110, F_IN);
+      }
+      if ((c - bL) % post === Math.floor(post / 2) && c > bL + 1 && c < bR - 1 && Math.abs(c - kcB) > tw + 1) lantern(c, dRow - galR + 1, 1, 2, 0, T.LIGHTS - 0.6 + u * 0.8, true, u);
+    }
+    // A curved tile roof: eave line rising smoothly at both ends (coverage glyphs), sloped hip ends, a ridge.
+    function curvedRoof(x0, x1, base, nRows, lift, slope, tipCol, ridgeTip, tile) {
+      const half = (x1 - x0) / 2, mid = (x0 + x1) / 2;
+      const curl = c => { const e = Math.max(0, Math.abs(c - mid) / Math.max(1, half) - 0.45) / 0.55; return lift * e * e; };
+      const eaveF = c => base - curl(c);
+      const ridgeRow = Math.round(base) - nRows;           // the ridge stays level; only the eaves sweep up
+      for (let c = x0; c <= x1; c++) {
+        const eR = Math.round(eaveF(c)), end = c === x0 || c === x1, inset = Math.min(c - x0, x1 - c);
+        if (end) P(c, eR, C['~'], GOLD, 170, F_EDGE | F_TIP);
+        else P(c, eR, edgeGlyph(eaveF, c), tipCol, 70, F_EDGE);
+        for (let r = eR - 1; r >= ridgeRow; r--) {
+          const lim = (nRows - (r - ridgeRow) - 0.5) * slope;   // the hip edge runs in toward the ridge
+          if (inset + 0.5 < lim) continue;
+          if (inset < lim + 0.5) { P(c, r, c < mid ? C['/'] : C['\\'], sc(tipCol, 0.9), 40, F_EDGE); continue; }
+          if (r === ridgeRow) { P(c, r, C['='], sc(tipCol, 0.85), 50, F_EDGE); continue; }
+          const k = nRows - (r - ridgeRow);
+          P(c, r, C['#'], sc(tile, (0.66 + 0.2 * (c & 1)) * (0.8 + 0.3 * k / nRows)), 0);
+        }
+      }
+      // Ridge ends turned up.
+      const re = Math.ceil(nRows * slope);
+      for (const c of [x0 + re, x1 - re]) P(c, ridgeRow - 1, C['~'], GOLD, 150, F_EDGE | F_TIP);
+      if (ridgeTip) { P(Math.round(mid), ridgeRow - 1, C['o'], GOLD_HI, 220, F_EDGE | F_TIP); P(Math.round(mid), ridgeRow - 2, C['^'], GOLD, 160, F_EDGE | F_TIP); }
+      return ridgeRow - (ridgeTip ? 2 : 1);
+    }
+    let top = curvedRoof(bL - 3, bR + 3, dRow - galR - 1, roofR, 1.6, 1.0, [222, 164, 120], false, [112, 84, 76]);
+    // The temple: built out in front of the gallery's middle, red lacquer, a lit door, two lanterns.
+    for (let r = dRow - 1; r >= dRow - galR; r--) for (let d = -tw; d <= tw; d++) {
+      const ad = Math.abs(d), xf = (d + tw) / (2 * tw);
+      if (ad === tw) P(kcB + d, r, C['|'], sc(GOLD, 0.65), 50, F_EDGE);
+      else if (ad <= 1 && r >= dRow - galR + 2) P(kcB + d, r, r === dRow - galR + 2 ? (d < 0 ? C['/'] : d > 0 ? C['\\'] : C['^']) : C['#'], TPL_IN, 150, F_IN);
+      else P(kcB + d, r, C['#'], sc(TPL_R, 0.95 - 0.3 * xf + 0.1 * vnoise(d * 0.6, r)), 20);
+    }
+    for (let d = -tw; d <= tw; d++) P(kcB + d, dRow, C['='], sc(GOLD, 0.8), 90, F_DECK | F_EDGE);
+    lantern(kcB - Math.max(2, tw - 1), dRow - galR + 1, 1, 2, 0, T.LIGHTS - 0.2, true, 0.45);
+    lantern(kcB + Math.max(2, tw - 1), dRow - galR + 1, 1, 2, 0, T.LIGHTS - 0.2, true, 0.55);
+    top = Math.min(top, curvedRoof(kcB - tw - 3, kcB + tw + 3, dRow - galR - 1, roofR, 1.3, 0.75, [255, 200, 110], true, [176, 84, 56]));
+    tplTop = top;
+    for (let i = i0; i < A.c.length; i++) brTop = Math.min(brTop, A.r[i]);
+    settle(i0, T.BRIDGE, T.BRIDGE_DUR);
+    for (const l of lants) if (l.br) l.t0 = T.BRIDGE + T.BRIDGE_DUR * 0.7;
+  }
+
+  // ---------- Cell writing ----------
+  let fadeA = 1;
+  function put(i, r, g, b, k, e) { CR[i] = r; CG[i] = g; CB[i] = b; CK[i] = k; if (e) EMI[i] = Math.min(255, e); }
+  // Structure cell, blended over what is behind it while the loop fades out (no black silhouettes).
+  function putF(i, r, g, b, k, e) {
+    if (fadeA >= 0.999) { put(i, r, g, b, k, e); return; }
+    CR[i] += (r - CR[i]) * fadeA; CG[i] += (g - CG[i]) * fadeA; CB[i] += (b - CB[i]) * fadeA;
+    if (fadeA > 0.25) CK[i] = k;
+    EMI[i] = Math.min(255, Math.max(EMI[i] * (1 - fadeA), (e || 0) * fadeA));
+  }
+  function putRC(c, r, R, G, B, k, e, lay) {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) return;
+    const i = r * cols + c;
+    put(i, R, G, B, k, e); LAY[i] = lay || 5;
+  }
+  const putC = (c, r, col, b, k, e, lay) => putRC(c, r, col[0] * b, col[1] * b, col[2] * b, k, e, lay);
+  function putXY(x, y, col, b, k, e) {       // sky only
+    if (x < 0 || y < 0) return;
+    const c = (x / cw) | 0, r = (y / ch) | 0;
+    if (c >= cols || r >= hr) return;
+    putC(c, r, col, b, k, e, 5);
+  }
+
+  // ---------- Scene state ----------
+  const LINGER = 24;   // extra seconds the finished city stays up (one 24 s music loop)
+  let linger = 0;
+  let t = T_START, skyT = 0, frameNo = 0, letters = 0, built = 0, resolving = 0;
+  let brT = -99, moT = -99;                                 // tap shows, on the free-running clock
+  let waves = [];                                           // lantern sway waves { c, t0, sp }
+  const SH = [0, 0, 0];                                     // per-layer parallax shift in cells: far, town, bridge
+  const BR_SHOW = reduced ? 5 : 3.8, MO_SHOW = reduced ? 5 : 4.2, WV_LIFE = reduced ? 4 : 3.2;
+
+  // ---------- Sky: deep indigo warmed by the lantern glow, stars, the full moon ----------
+  const SKY_TOP = [3, 5, 18], SKY_BOT = [22, 16, 40];
+  function drawSky() {
+    const ox = SH[0];
+    const starA = reduced ? 1 : smooth(skyT / 1.2);
+    const lg = reduced ? 1 : smooth((t - T.LIGHTS) / 1.5);
+    for (let r = 0; r < hr; r++) {
+      const f = Math.pow(r / hr, 1.3), y = (r + 0.5) * ch;
+      const glowH = Math.exp(-Math.pow((hr - r) / (hr * 0.25), 2)) * (0.5 + 0.5 * lg);
+      const bR = SKY_TOP[0] + (SKY_BOT[0] - SKY_TOP[0]) * f + 38 * glowH, bG = SKY_TOP[1] + (SKY_BOT[1] - SKY_TOP[1]) * f + 16 * glowH,
+            bB = SKY_TOP[2] + (SKY_BOT[2] - SKY_TOP[2]) * f + 10 * glowH;
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c, h = HSH[i], x = (c - ox * 0.5 + 0.5) * cw;
+        const cl = noise(x / (Sw * 2.2) + skyT * 0.004, y / (H * 1.3) + 0.2);
+        const v = clamp((cl - 0.4) * 1.6, 0, 1) * (0.3 + 0.7 * f);
+        let R = bR + 6 * v, G = bG + 7 * v, B = bB + 14 * v, e = 0, k = 0;
+        if (r < hr * 0.7 && hash2(c - ox, r) < 0.008) {
+          const tw = reduced ? 0.8 : 0.5 + 0.5 * Math.sin(skyT * (0.6 + (h & 7) * 0.25) + h * 0.7);
+          const s = (0.35 + 0.65 * tw) * (1 - r / hr) * starA;
+          R += STARC[0] * 0.85 * s; G += STARC[1] * 0.85 * s; B += STARC[2] * 0.85 * s; k = h < 40 ? C['+'] : h < 120 ? C['*'] : C['.']; e = s > 0.5 ? 60 * s : 0;
+        }
+        CR[i] = R; CG[i] = G; CB[i] = B; CK[i] = k; EMI[i] = e; LAY[i] = 0;
+      }
+    }
+    // Full moon: a clean disc of 'o O 0 @' chosen by how much of the cell the true circle covers,
+    // warm ivory with soft maria, peak held near 0.6; a tap makes its halo bloom for a few seconds.
+    const mx = moonX + ox * cw, my = moonY;
+    const appear = reduced ? 1 : clamp((t - T.MOON) / 1.1, 0, 1.2);
+    const mA = fadeA, ma = skyT - moT;
+    const show = ma >= 0 && ma < MO_SHOW ? smooth(ma / 0.6) * clamp((MO_SHOW - ma) / 1.6, 0, 1) : 0;
+    if (mA <= 0.001 || appear <= 0) return;
+    const R2 = moonR * (2.4 + 1.4 * show);
+    const c0 = Math.max(0, Math.floor((mx - R2) / cw)), c1 = Math.min(cols - 1, Math.ceil((mx + R2) / cw));
+    const r0 = Math.max(0, Math.floor((my - R2) / ch)), r1 = Math.min(hr - 1, Math.ceil((my + R2) / ch));
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const i = r * cols + c, px = (c + 0.5) * cw - mx, py = (r + 0.5) * ch - my, d = Math.hypot(px, py) / moonR;
+      if (d > 2.4 + 1.4 * show) continue;
+      let cov = 0;
+      if (d < 1 + 1.2 * Math.max(cw, ch) / moonR) {
+        for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+          const qx = (c + (a + 0.5) / 4) * cw - mx, qy = (r + (b + 0.5) / 4) * ch - my;
+          if (qx * qx + qy * qy <= moonR * moonR) cov++;
+        }
+        cov /= 16;
+      }
+      const g = Math.exp(-Math.max(0, d - 1) * (2.6 - 1.4 * show)) * (0.16 + 0.34 * show) * mA * Math.min(1, appear);
+      if (cov < 0.45) {
+        CR[i] += 34 * g; CG[i] += 32 * g; CB[i] += 26 * g;
+        if (show > 0.2 && d > 1.3 && d < 1.3 + 2.2 * show && hash2(i, (skyT * 3) | 0) < 0.05 * show) { CK[i] = C['.']; CR[i] += 120 * show; CG[i] += 110 * show; CB[i] += 80 * show; EMI[i] = 90; }
+        continue;
+      }
+      const hv = hash2(i, 31);
+      if (hv > appear) continue;
+      LAY[i] = 6;
+      const mix = (R, G, B, k, e) => { CR[i] += (R - CR[i]) * mA; CG[i] += (G - CG[i]) * mA; CB[i] += (B - CB[i]) * mA; if (mA > 0.3) CK[i] = k; EMI[i] = e * mA; };
+      if (hv > appear - 0.18 && !reduced && appear < 1.15) { mix(150, 120, 80, G_RES[(hash2(i, (skyT * 18) | 0) * G_RES.length) | 0], 40); continue; }
+      const mar = noise(px / moonR * 0.2 + 0.31, py / moonR * 0.2 + 0.52);
+      const b = (0.96 - clamp((mar - 0.5) * 0.5, 0, 0.16) - 0.06 * d) * (1 + 0.22 * show);
+      const k = cov < 0.65 ? C['o'] : cov < 0.85 ? C['O'] : cov < 0.97 ? C['0'] : C['@'];
+      mix(130 * b, 120 * b, 96 * b, k, (40 + 120 * show) * b);
+    }
+  }
+
+  // ---------- Structures: resolve effect, lights and the bridge show ----------
+  function drawStructures() {
+    const gT = reduced ? 0 : skyT;
+    const scrF = (skyT * 20) | 0;
+    const flood = reduced ? 1 : smooth((t - T.LIGHTS) / 1.2);
+    const lit = reduced ? 1 : smooth((t - T.LIGHTS) / 1.4);
+    const ba = skyT - brT;
+    const bhd = ba / (reduced ? 3.2 : 1.6) * 1.3 - 0.15;     // light run along the bridge, left -> right
+    let settled = 0;
+    resolving = 0;
+    for (let s = 0; s < nS; s++) {
+      const age = t - sT0[s];
+      if (age < -RES) continue;
+      if (age >= 0) settled++;
+      const lay = sL[s], c = sC[s] + SH[lay];
+      if (c < 0 || c >= cols) continue;
+      const i = sR[s] * cols + c;
+      const grp = sGrp[s];
+      if (age < 0) {
+        resolving++;
+        const q = 1 + age / RES, a = 0.3 + 0.7 * q;
+        putF(i, 220 * a, 170 * a, 100 * a, G_RES[(hash2(s, scrF) * G_RES.length) | 0], 40 * q);
+        LAY[i] = 1 + lay;
+        continue;
+      }
+      let R = sRr[s], G = sGg[s], B = sBb[s], e = sE[s], k = sCh[s];
+      const f = sF[s];
+      switch (grp) {
+        case G_STATIC: case G_CORD: break;
+        case G_FLOOD: { const b = 0.6 + 0.4 * flood; R *= b; G *= b; B *= b; e *= flood; break; }
+        case G_WIN: {
+          let on = t >= sOn[s];
+          if (reduced) on = sOn[s] < 1e8;
+          else if (on && hash2(s, (skyT * 0.25 + sY[s] * 7) | 0) < 0.02) on = false;
+          if (!on) { R = 30 + R * 0.12; G = 24 + G * 0.1; B = 30 + B * 0.08; e = 0; }
+          else { const q = reduced ? 1 : clamp((t - sOn[s]) / 0.3, 0, 1); R *= 0.4 + 0.6 * q; G *= 0.4 + 0.6 * q; B *= 0.4 + 0.6 * q; e *= q; }
+          break;
+        }
+        case G_PATH: {
+          const lk = reduced ? 1 : smooth((t - sOn[s]) / 0.6);
+          R = PAVE[0] + (R - PAVE[0]) * lk; G = PAVE[1] + (G - PAVE[1]) * lk; B = PAVE[2] + (B - PAVE[2]) * lk; e *= lk;
+          break;
+        }
+        case G_TREE: {
+          if (f & F_TW) {
+            if (t < T.LIGHTS + 0.6 && !reduced) { R = LEAF[0]; G = LEAF[1]; B = LEAF[2]; e = 0; k = C['%']; break; }
+            const tw = reduced ? 0.75 : 0.5 + 0.5 * Math.sin(gT * 2.6 + s * 1.3);
+            const b = 0.45 + 0.6 * tw; R *= b; G *= b; B *= b; e = tw > 0.7 ? 140 : 30;
+          } else { const b = 0.7 + 0.3 * flood; R *= b; G *= b; B *= b; }
+          break;
+        }
+        case G_BR: {
+          let b = 0.6 + 0.4 * flood;
+          if (f & F_IN) { b = 0.3 + 0.7 * lit; e *= lit; } else e *= 0.3 + 0.7 * flood;
+          R *= b; G *= b; B *= b;
+          if (ba >= 0 && ba < BR_SHOW) {
+            const dd = sX[s] - bhd, fd = clamp((BR_SHOW - ba) / 1.2, 0, 1);
+            if (f & (F_EDGE | F_DECK | F_TIP)) {
+              if (Math.abs(dd) < 0.035 && !reduced) { R = 255; G = 250; B = 230; e = 255; }
+              else if (dd < 0) { const q = 0.55 * fd; R += (BR_HOT[0] - R) * q; G += (BR_HOT[1] - G) * q; B += (BR_HOT[2] - B) * q; e = Math.max(e, 190 * fd); }
+            } else if ((f & F_IN) && dd < 0) { const q = 0.3 * fd; R += (255 - R) * q; G += (230 - G) * q; B += (170 - B) * q; }
+          }
+          break;
+        }
+      }
+      // Settle flash.
+      if (age < 0.35 && !reduced) { const fl = 1 - age / 0.35; R += (255 - R) * 0.5 * fl; G += (240 - G) * 0.5 * fl; B += (210 - B) * 0.5 * fl; e = Math.max(e, 140 * fl); }
+      putF(i, R, G, B, k, e);
+      LAY[i] = 1 + lay;
+    }
+    built = settled;
+  }
+
+  // ---------- Silk lanterns: hung on strings and eaves, glowing, swaying in a wave when tapped ----------
+  function putL(c, r, col, b, k, e, lay, ly) {
+    if (c < 0 || c >= cols || r < 0 || r >= hr) return;
+    const i = r * cols + c;
+    if (ly < 2 && LAY[i] === 3) return;            // town lanterns pass behind the bridge
+    const R = col[0] * b, G = col[1] * b, B = col[2] * b;
+    if (fadeA < 0.999) { CR[i] += (R - CR[i]) * fadeA; CG[i] += (G - CG[i]) * fadeA; CB[i] += (B - CB[i]) * fadeA; if (fadeA > 0.25) CK[i] = k; EMI[i] = Math.max(EMI[i], e * fadeA); }
+    else { CR[i] = R; CG[i] = G; CB[i] = B; CK[i] = k; EMI[i] = Math.min(255, e); }
+    LAY[i] = lay;
+  }
+  function drawLanterns() {
+    const gT = reduced ? 0 : skyT, scrF = (skyT * 20) | 0;
+    const ba = skyT - brT, bhd = ba / (reduced ? 3.2 : 1.6) * 1.3 - 0.15;
+    for (let n = 0; n < lants.length; n++) {
+      const l = lants[n], age = t - l.t0;
+      if (age < -RES) continue;
+      const c0 = l.c + SH[l.ly], lay = 1 + l.ly;
+      if (age < 0) { putL(c0, l.r, [220, 170, 100], 0.4 + 0.5 * (1 + age / RES), G_RES[(hash2(n, scrF) * G_RES.length) | 0], 30, lay, l.ly); continue; }
+      const on = reduced ? true : t >= l.on;
+      let b = on ? 0.86 + 0.14 * Math.sin(gT * 2.3 + l.ph * 9) : 0.32, e = on ? 210 : 0, hot = 0, dxf = 0;
+      if (on && !reduced && t - l.on < 0.3) { hot = 1 - (t - l.on) / 0.3; }
+      for (const w of waves) {
+        const a = skyT - w.t0, kk = a * w.sp - Math.abs(l.c - w.c) - Math.abs(l.r - w.r) * 0.4;
+        if (kk <= 0) continue;
+        const env = Math.exp(-kk / (w.sp * 0.8));
+        if (env < 0.03) continue;
+        if (kk < 2.5) hot = Math.max(hot, 1 - kk / 2.5);
+        b = Math.max(b, 1.05 + 0.15 * env); e = 255;
+        if (!reduced) dxf += Math.sin(kk * 0.85) * 1.4 * env;
+      }
+      if (l.br && ba >= 0 && ba < BR_SHOW) {
+        const dd = l.u - bhd;
+        if (dd < 0) { b = Math.max(b, 1.1); e = 255; if (dd > -0.06) hot = 1; }
+      }
+      const dx = Math.round(dxf), c = c0 + dx;
+      const p = hot > 0 && !reduced ? mixc(l.p, [255, 250, 235], 0.6 * hot) : l.p;
+      const ctr = hot > 0.5 ? C['@'] : C['O'];
+      const tas = GOLD;
+      if (l.sz === 0) putL(c, l.r, p, b, C['o'], e * 0.8, lay, l.ly);
+      else if (l.sz === 1) {
+        putL(c - 1, l.r, p, b * 0.72, C['('], e * 0.5, lay, l.ly); putL(c, l.r, p, b, ctr, e, lay, l.ly); putL(c + 1, l.r, p, b * 0.72, C[')'], e * 0.5, lay, l.ly);
+        putL(c, l.r + 1, tas, 0.45 * (on ? 1 : 0.6), C[':'], 0, lay, l.ly);
+      } else {
+        putL(c - 1, l.r, p, b * 0.75, C['/'], e * 0.55, lay, l.ly); putL(c, l.r, p, b, ctr, e, lay, l.ly); putL(c + 1, l.r, p, b * 0.75, C['\\'], e * 0.55, lay, l.ly);
+        putL(c - 1, l.r + 1, p, b * 0.7, C['\\'], e * 0.5, lay, l.ly); putL(c, l.r + 1, p, b * 0.95, ctr, e, lay, l.ly); putL(c + 1, l.r + 1, p, b * 0.7, C['/'], e * 0.5, lay, l.ly);
+        putL(c, l.r + 2, tas, 0.5 * (on ? 1 : 0.6), C[':'], 0, lay, l.ly);
+      }
+    }
+  }
+
+  // ---------- The Thu Bồn: full-field water mirroring the lit town; the bridge mirrors about its own waterline ----------
+  let rips = [];   // { c, r, t0, amp }
+  const RIP_LIFE = 2.4, RIP_SPEED = reduced ? 7 : 14;
+  function drawWater() {
+    const wDepth = Math.max(1, rows - hr);
+    const calm = reduced ? 1 : smooth((t - T.REFL) / 1.8);
+    const amp = reduced ? 1.2 : 3.2 - 1.9 * calm;
+    const refl = 0.74 + 0.2 * calm;
+    const mx = moonX + SH[0] * cw, M = Math.min(W, H * 0.95);
+    const ma = skyT - moT, mshow = ma >= 0 && ma < MO_SHOW ? smooth(ma / 0.6) * clamp((MO_SHOW - ma) / 1.6, 0, 1) : 0;
+    const moonA = (reduced ? 1 : clamp((t - T.MOON - 0.3) / 1.2, 0, 1)) * fadeA * (1 + 1.2 * mshow);
+    const gT = skyT, nr = rips.length;
+    WB.fill(hr);
+    const s2 = SH[2];
+    for (let c = Math.max(0, bL - 3 + s2); c <= Math.min(cols - 1, bR + 3 + s2); c++) WB[c] = rB;
+    for (let r = hr; r < rows; r++) {
+      const p = (r - hr) / wDepth, inCalm = r >= calmR;
+      const fu = M * (0.08 + 0.5 * p), vv = r * 0.13 + gT * 0.02;
+      const gw = moonR * (0.7 + 2.2 * p) * (1 + 0.6 * mshow);
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c;
+        if (LAY[i] === 3) continue;            // the bridge stands here
+        const x = (c + 0.5) * cw;
+        const rn = noise(x / fu + gT * 0.03 * (r & 1 ? 1 : -1), vv);
+        const mod = 0.7 + 0.6 * rn;
+        let R = (10 + 10 * rn) * (1 - 0.4 * p) * mod, G = (14 + 16 * rn) * (1 - 0.4 * p) * mod, B = (26 + 26 * rn) * (1 - 0.4 * p) * mod;
+        let k = G_WATER[(rn * 7.99) | 0], e = 0;
+        let off = 0, hl = 0;
+        for (let q = 0; q < nr; q++) {
+          const Rp = rips[q], ag = gT - Rp.t0, rad = ag * RIP_SPEED, dc = c - Rp.c;
+          if (dc > rad + 6 || dc < -rad - 6) continue;
+          const dr = (r - Rp.r) * 2.1, d = Math.sqrt(dc * dc + dr * dr);
+          const w = Math.exp(-(((d - rad) / 1.8) ** 2)) * Rp.amp * Math.max(0, 1 - ag / RIP_LIFE);
+          off += w * 2.2 * Math.sin(d * 0.9); if (w > hl) hl = w;
+        }
+        if (!inCalm) {
+          const wb = WB[c], f0 = r > wb && wb > hr ? wb + 1 : hr;
+          const dd = r - f0, rm = f0 - 1 - Math.round(dd * 1.25);
+          const fade = refl * Math.pow(Math.max(0, 1 - p / 0.7), 0.75);   // ~0.9 at the shore, gone by ~70 % depth
+          if (rm >= 0 && fade > 0) {
+            const dx = Math.round((rn - 0.5) * amp * (1 + 0.1 * dd) + off);
+            const si = rm * cols + clamp(c + dx, 0, cols - 1);
+            const lum = CR[si] * 0.3 + CG[si] * 0.59 + CB[si] * 0.11;
+            const ly = LAY[si];
+            if (lum > 28 && ly !== 0 && ly !== 6) {
+              // Lit things throw strong broken columns of their own colour; unlit walls stay faint.
+              const wt = EMI[si] > 80 ? 1.4 : lum > 110 ? 0.95 : lum > 60 ? 0.5 : 0.18;
+              const s = fade * wt * (rn > 0.3 ? 1 : 0.4);
+              const q = Math.min(0.92, s);
+              R += (CR[si] - R) * q; G += (CG[si] - G) * q; B += (CB[si] - B) * q;
+              if (s * lum > 34) { k = rn > 0.7 ? C['='] : rn > 0.56 ? C['-'] : C['~']; e = Math.min(130, Math.max(EMI[si], 30) * s * 0.8); }
+            }
+          }
+          if (moonA > 0) {
+            const gx = (x + (rn - 0.5) * 3 * cw - mx) / gw, g = Math.exp(-gx * gx) * moonA * 0.5 * (1 - 0.6 * p);
+            if (g > 0.05 && rn > 0.5) { R += 120 * g; G += 118 * g; B += 108 * g; if (g > 0.22) { k = rn > 0.66 ? C['='] : C['-']; e = Math.max(e, 50 * g); } }
+          }
+        }
+        if (hl > 0.3) { const a = Math.min(1, hl) * (inCalm ? 0.4 : 1); R += RIP[0] * 0.45 * a; G += RIP[1] * 0.45 * a; B += RIP[2] * 0.45 * a; k = hl > 0.7 && !inCalm ? C['o'] : C['~']; }
+        if (inCalm) { R *= 0.8; G *= 0.8; B *= 0.8; e = 0; }
+        put(i, R, G, B, k, e); LAY[i] = 4;
+      }
+    }
+  }
+
+  // ---------- Sampans on the river ----------
+  const BOAT_L = ['      .-~~~~-.    O ', '  o  /########\\   | ', ' /|\\/##########\\__|_', '\\===================/'];
+  const BOAT_S = ['    .-~~-.  O', ' o /######\\ |', '\\===========/'];
+  const BOAT_SPR = {};
+  {
+    const mir = s => [...s].reverse().map(x => x === '(' ? ')' : x === ')' ? '(' : x === '/' ? '\\' : x === '\\' ? '/' : x).join('');
+    for (const [k, T0] of [['l', BOAT_L], ['s', BOAT_S]]) { BOAT_SPR[k + 1] = T0.map(s => [...s].map(ci)); BOAT_SPR[k + -1] = T0.map(s => [...mir(s)].map(ci)); }
+  }
+  let boats = [];   // { x px, r row, v px/s, dir, row (rowing since, or -1), p lantern colour, user }
+  const boatSpr = b => BOAT_SPR[(W >= 700 ? 'l' : 's') + b.dir];
+  function seedBoats() {
+    boats = [];
+    const nn = port ? 2 : 3, depth = Math.max(6, calmR - 4 - hr);
+    for (let i = 0; i < nn; i++) {
+      const dir = i & 1 ? -1 : 1;
+      boats.push({ x: W * (0.2 + 0.62 * i / Math.max(1, nn - 1)) + (Math.random() - 0.5) * W * 0.1, r: hr + 5 + Math.round(depth * (0.08 + 0.3 * i / nn)), v: W / (60 + 30 * Math.random()), dir, row: -1, p: LANTC[(i * 5) % LANTC.length] });
+    }
+  }
+  function updateBoats(dt) {
+    for (const b of boats) {
+      const rowing = b.row >= 0;
+      b.x += b.dir * (rowing ? W / 4.5 : b.v) * dt * (reduced ? 0.5 : 1);
+      const wd = boatSpr(b)[0].length * cw;
+      if (b.x > W + wd) { b.x = -wd; if (rowing) b.row = -1; }
+      else if (b.x < -wd) { b.x = W + wd; if (rowing) b.row = -1; }
+      if (rowing && skyT - b.lastRip > 0.35) { b.lastRip = skyT; ripple(b.x - b.dir * wd * 0.45, (b.r + 1) * ch, 0.7); }
+    }
+  }
+  function drawBoats() {
+    const a = fadeA * (reduced ? 1 : smooth((t - T.RIVER) / 1.2));
+    if (a < 0.02) return;
+    for (const b of boats) {
+      const spr = boatSpr(b), nR = spr.length, wd = spr[0].length;
+      const cx = Math.round(b.x / cw) - (wd >> 1), top = b.r - nR + 1;
+      const bob = reduced ? 0 : Math.round(Math.sin(skyT * 1.6 + b.r) * 0.35);
+      let lanCol = -1;
+      for (let j = 0; j < nR; j++) for (let k = 0; k < wd; k++) {
+        const g = spr[j][k];
+        if (!g) continue;
+        const row = top + j + (j < nR - 1 ? bob : 0);
+        let col = HULL, br = 1.15, e = 0;
+        if (g === C['O']) { col = b.p; br = 1; e = 230; lanCol = cx + k; }
+        else if (j === nR - 1) { col = g === C['='] ? mixc(HULL, [60, 90, 150], (k % 6 === 2) ? 0.6 : 0) : sc(HULL, 1.3); }
+        else if (g === C['#']) { col = mixc(CANOPY, b.p, 0.12); br = 0.85 + 0.2 * ((k & 1)); }
+        else if (g === C['.'] || g === C['-'] || g === C['~']) { col = sc(CANOPY, 1.25); br = 0.8; }
+        else if (g === C['o'] || (j === nR - 2 && (g === C['|'] || g === C['/'] || g === C['\\']) && Math.abs(k - wd / 2) > wd * 0.3 && (b.dir > 0 ? k < wd / 2 : k > wd / 2))) { col = ROWER; br = 1; }
+        else if (g === C['|'] || g === C['_']) { col = sc(WOOD, 1.1); }
+        else col = sc(HULL, 1.3);
+        putC(cx + k, row, col, br * a, g, e * a, 5);
+      }
+      // Oar stroke at the stern while rowing, the wake, and the lantern's reflection.
+      const stern = b.dir > 0 ? cx - 1 : cx + wd;
+      if (b.row >= 0) {
+        const ph = ((skyT - b.row) * 3) % 1 < 0.5;
+        putC(stern, b.r, ROWER, a, ph ? C['/'] : C['\\'], 0, 5);
+        putC(stern, b.r + 1, RIP, 0.6 * a, C['~'], 40 * a, 5);
+        for (let k = 1; k < 7; k++) if (hash2(k, (skyT * 6) | 0) < 0.7) putC(stern - b.dir * k, b.r + (k & 1), RIP, (0.55 - k * 0.07) * a, k < 3 ? C['='] : C['~'], 20, 5);
+      }
+      for (let k = 0; k < wd; k++) putC(cx + k, b.r + 1, HULL, 0.32 * a, C['~'], 0, 5);
+      if (lanCol >= 0) for (let j = 1; j <= 4; j++) if (hash2(j, (skyT * 5 + b.r) | 0) < 0.8) putC(lanCol + (hash2(j * 3, (skyT * 4) | 0) < 0.5 ? 0 : 1), b.r + j, b.p, (0.6 - j * 0.11) * a, j < 3 ? C['='] : C['-'], 60 * a, 5);
+    }
+  }
+  function boatAt(x, y) {
+    for (const b of boats) {
+      const spr = boatSpr(b), wd = spr[0].length * cw;
+      if (Math.abs(x - b.x) < wd * 0.55 && y > (b.r - spr.length) * ch && y < (b.r + 1.5) * ch) return b;
+    }
+    return null;
+  }
+
+  // ---------- Paper candle lanterns (hoa đăng) drifting downstream ----------
+  let cups = [];   // { x px, r row, vx px/s, ph, p, user }
+  const CUP_C = [[255, 84, 150], [255, 60, 50], [255, 196, 64], [255, 140, 50], [120, 200, 255], [190, 120, 255], [255, 120, 196]];
+  function cupRow() { return hr + 3 + Math.floor(Math.random() * Math.max(2, calmR - 4 - hr - 3)); }
+  function seedCups() {
+    cups = cups.filter(q => q.user);
+    const nn = Math.round(cols / (port ? 9 : 11));
+    for (let i = 0; i < nn; i++) cups.push({ x: Math.random() * W, r: cupRow(), vx: W / (80 + 60 * Math.random()), ph: Math.random() * 6.28, p: CUP_C[i % CUP_C.length], user: false });
+  }
+  function spawnCup(x, y) {
+    if (cups.length > 70) { const k = cups.findIndex(q => q.user); cups.splice(k >= 0 ? k : 0, 1); }
+    cups.push({ x, r: clamp(Math.round(y / ch), hr + 3, calmR - 3), vx: W / (70 + 40 * Math.random()), ph: Math.random() * 6.28, p: CUP_C[(Math.random() * CUP_C.length) | 0], user: true, born: skyT });
+    ripple(x, y, 1);
+  }
+  function updateCups(dt) {
+    for (const q of cups) {
+      q.x += q.vx * dt * (reduced ? 0.4 : 1);
+      if (q.x > W + 2 * cw) { if (q.user) q.dead = true; else { q.x = -2 * cw; q.r = cupRow(); } }
+    }
+    cups = cups.filter(q => !q.dead);
+  }
+  function drawCups() {
+    const a0 = fadeA * (reduced ? 1 : smooth((t - T.RIVER) / 1.5));
+    for (const q of cups) {
+      const a = q.user ? Math.max(a0, fadeA * smooth((skyT - q.born) / 0.4)) : a0;
+      if (a < 0.02) continue;
+      const c = Math.round(q.x / cw), r = q.r;
+      if (c < 1 || c >= cols - 1) continue;
+      if (LAY[r * cols + c] === 3) continue;
+      const fl = reduced ? 0.9 : 0.75 + 0.25 * Math.sin(skyT * 9 + q.ph * 5);
+      putC(c, r - 1, GOLD_HI, fl * a, hash2((skyT * 6) | 0, q.ph * 100 | 0) < 0.5 ? C["'"] : C['.'], 230 * a, 5);
+      putC(c - 1, r, q.p, 0.7 * a, C['\\'], 90 * a, 5); putC(c, r, q.p, 0.95 * a, C['w'], 200 * a, 5); putC(c + 1, r, q.p, 0.7 * a, C['/'], 90 * a, 5);
+      if (r + 1 < calmR) putC(c, r + 1, GOLD, 0.45 * fl * a, C['~'], 40 * a, 5);
+      if (r + 2 < calmR) putC(c + (hash2(q.ph * 50 | 0, (skyT * 4) | 0) < 0.5 ? 0 : 1), r + 2, q.p, 0.25 * a, C['-'], 0, 5);
+    }
+  }
+
+  // ---------- Sky lanterns rising from a tap ----------
+  let floats = [];   // { x, y, vy, ph, p }
+  function spawnFloat(x, y, p) {
+    if (floats.length > 30) floats.shift();
+    floats.push({ x, y, vy: -(H * (0.04 + 0.02 * Math.random())) * (reduced ? 0.45 : 1), ph: Math.random() * 6.28, p });
+  }
+  function updateFloats(dt) {
+    for (const l of floats) { l.x += Math.sin(skyT * 0.8 + l.ph) * W * 0.012 * dt; l.y += l.vy * dt; }
+    floats = floats.filter(l => l.y > -2 * ch);
+  }
+  function drawFloats() {
+    for (const l of floats) {
+      const a = clamp(l.y / (H * 0.1), 0, 1) * Math.max(fadeA, 0.3);
+      if (a < 0.02) continue;
+      const fl = reduced ? 0.9 : 0.85 + 0.15 * Math.sin(skyT * 6 + l.ph * 5);
+      const c = Math.round(l.x / cw), r = Math.round(l.y / ch);
+      putC(c, r - 1, l.p, 0.6 * a, C['_'], 60 * a);
+      putC(c - 1, r, l.p, 0.8 * a, C['('], 120 * a); putC(c, r, l.p, fl * a, C['O'], 240 * a); putC(c + 1, r, l.p, 0.8 * a, C[')'], 120 * a);
+      putC(c, r + 1, GOLD_HI, 0.7 * fl * a, C['.'], 120 * a);
+    }
+  }
+
+  // ---------- Shooting stars ----------
+  let shooters = [];
+  function spawnShooter(x, y) {
+    const dir = x > W * 0.5 ? -1 : 1;
+    const sp = (reduced ? 0.35 : 1) * Math.min(W, H) * (0.7 + 0.3 * Math.random());
+    const ang = 0.38 + 0.2 * Math.random();
+    shooters.push({ x: x - dir * Math.cos(ang) * sp * 0.25, y: y - Math.sin(ang) * sp * 0.25, vx: dir * Math.cos(ang) * sp, vy: Math.sin(ang) * sp, age: 0, life: reduced ? 1.8 : 0.9 });
+    music('event', 'shoot', { x: x / W });
+  }
+  function updateShooters(dt) {
+    for (const s of shooters) { s.age += dt; s.x += s.vx * dt; s.y += s.vy * dt; }
+    shooters = shooters.filter(s => s.age < s.life);
+  }
+  function drawShooters() {
+    for (const s of shooters) {
+      const a = 1 - s.age / s.life, sp = Math.hypot(s.vx, s.vy), ux = s.vx / sp, uy = s.vy / sp;
+      const chr = ux * uy > 0 ? C['\\'] : C['/'];
+      for (let k = 11; k >= 0; k--) {
+        const x = s.x - ux * k * cw * 0.9, y = s.y - uy * k * cw * 0.9;
+        if (y >= (canopyTop - 2) * ch) continue;
+        putXY(x, y, [230, 236, 255], a * (1 - k * 0.07), k === 0 ? C['*'] : k < 4 ? chr : C['.'], 200 * a * (1 - k / 12));
+      }
+    }
+  }
+
+  // ---------- Drawing ----------
+  // Quantise, bucket by colour and draw; fill the backing and glow images.
+  function drawCells() {
+    const bd = bImg.data, ed = eImg.data;
+    counts.fill(0);
+    let nl = 0;
+    for (let i = 0; i < NC; i++) {
+      const R = CR[i], G = CG[i], B = CB[i];
+      const r = Math.min(255, R * 1.22 + 6), g = Math.min(255, G * 1.22 + 6), b = Math.min(255, B * 1.22 + 6);
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      keys[i] = key; counts[key]++;
+      if (CK[i]) nl++;
+      const j = i * 4;
+      // Backing tiles only behind built masses; sky and water keep a near-black ground so their glyphs read.
+      const lay = LAY[i], bk = lay === 0 ? 0.1 : lay === 6 ? 0.08 : lay === 4 ? 0.12 : lay === 5 ? 0.12 : lay === 1 ? 0.3 : 0.38;
+      bd[j] = R * bk; bd[j + 1] = G * bk; bd[j + 2] = B * bk; bd[j + 3] = 255;
+      const e = EMI[i];
+      if (e) { const s = e / 255; ed[j] = Math.min(255, R) * s; ed[j + 1] = Math.min(255, G) * s; ed[j + 2] = Math.min(255, B) * s; ed[j + 3] = 255; }
+      else { ed[j] = 0; ed[j + 1] = 0; ed[j + 2] = 0; ed[j + 3] = 0; }
+    }
+    letters = nl;
+    bctx.putImageData(bImg, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(back, 0, 0, cols * cw, rows * ch);
+
+    let acc = 0;
+    for (let c = 0; c < NKEY; c++) { const v = counts[c]; counts[c] = acc; acc += v; }
+    for (let i = 0; i < NC; i++) order[counts[keys[i]]++] = i;
+    ctx.textBaseline = 'top';
+    ctx.font = cellFont;
+    let cur = -1;
+    for (let k = 0; k < NC; k++) {
+      const i = order[k], ky = keys[i];
+      if (CK[i] === 0) continue;
+      if (ky !== cur) { cur = ky; ctx.fillStyle = colStr(ky); }
+      const row = (i / cols) | 0;
+      ctx.fillText(CH[CK[i]], (i - row * cols) * cw, row * ch);
+    }
+
+    // Bloom from emissive cells, blurred at grid resolution.
+    ectx.putImageData(eImg, 0, 0);
+    gctx.globalCompositeOperation = 'copy';
+    gctx.filter = 'blur(1.3px)';
+    gctx.drawImage(emis, 0, 0);
+    gctx.filter = 'none';
+    hctx.globalCompositeOperation = 'copy';
+    hctx.filter = 'blur(3.5px)';
+    hctx.drawImage(emis, 0, 0);
+    hctx.filter = 'none';
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.5;
+    ctx.drawImage(glow, 0, 0, cols * cw, rows * ch);
+    ctx.globalAlpha = 0.4;
+    ctx.drawImage(halo, 0, 0, cols * cw, rows * ch);
+    ctx.restore();
+  }
+
+  // Title typed out over the river in lantern gold.
+  let typed = 0;
+  // The title belongs to the final (linger) round only: it starts typing 1 s into it.
+  function titleClock() {
+    if (reduced) return t;
+    if (linger <= 0 || t < T.FADE - 0.3) return -1;
+    return T.TITLE + (linger - 1) + Math.max(0, t - (T.FADE - 0.3));
+  }
+  function titleCount(tt) {
+    if (tt < T.TITLE) return 0;
+    if (tt < TB_START) return Math.min(TITLE_A.length, 1 + Math.floor((tt - T.TITLE) / TA_STEP));
+    return TITLE_A.length + Math.min(TITLE_B.length, 1 + Math.floor((tt - TB_START) / TB_STEP));
+  }
+  function drawTitle(alpha) {
+    const tc = titleClock(), nn = titleCount(tc);
+    typed = nn;
+    if (!nn || alpha < 0.01) return;
+    const full = TITLE_A + TITLE_B;
+    const tf = Math.round(clamp(Math.min(W * 0.072, H * 0.058), 20, 56));
+    ctx.save();
+    ctx.font = `700 ${tf}px ${MONO}`;
+    ctx.textBaseline = 'middle';
+    const adv = ctx.measureText('M').width * 1.08;
+    const yTop = (hr + 2) * ch, y = yTop + (H - yTop) * (port ? 0.5 : 0.46);
+    const x0 = W / 2 - adv * full.length / 2;
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(255,140,40,0.95)';
+    ctx.shadowBlur = tf * 0.45;
+    for (let k = 0; k < nn; k++) {
+      const s = full[k];
+      if (s === ' ') continue;
+      const tk = k < TITLE_A.length ? T.TITLE + k * TA_STEP : TB_START + (k - TITLE_A.length) * TB_STEP;
+      const fresh = reduced ? 0 : clamp(1 - (tc - tk) / 0.25, 0, 1);
+      ctx.fillStyle = fresh > 0 ? `rgb(255,${(214 + 41 * fresh) | 0},${(96 + 159 * fresh) | 0})` : '#ffd35c';
+      ctx.fillText(s, x0 + k * adv, y);
+    }
+    const doneT = TB_START + TITLE_B.length * TB_STEP;
+    if (!reduced && tc < doneT + 1.6 && (skyT % 0.8) < 0.45) { ctx.fillStyle = '#ffe9b0'; ctx.fillText('_', x0 + nn * adv, y); }
+    // Vietnamese and Chinese line under the title once it is complete.
+    const sub = smooth((tc - doneT - 0.2) / 0.8);
+    if (sub > 0) {
+      ctx.globalAlpha = alpha * sub * 0.85;
+      ctx.shadowBlur = tf * 0.3;
+      ctx.font = `500 ${Math.round(tf * 0.4)}px Inter, "Noto Sans TC", system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd9b0';
+      ctx.fillText(W < 640 ? 'Phố cổ Hội An  ·  會安古鎮' : 'Phố cổ Hội An · đêm rằm  ·  會安古鎮 · 滿月燈籠夜', W / 2, y + tf * 0.82);
+    }
+    ctx.restore();
+  }
+
+  function render() {
+    ctx.fillStyle = '#04060f';
+    ctx.fillRect(0, 0, W, H);
+    EMI.fill(0);
+    LAY.fill(0, hr * cols);
+    fadeA = reduced ? 1 : Math.min(smooth(t / 0.8 + 0.2), 1 - smooth((t - T.FADE) / T.FADE_DUR));
+    drawSky();
+    drawShooters();
+    drawFloats();
+    drawStructures();
+    drawLanterns();
+    drawWater();
+    drawCups();
+    drawBoats();
+    drawCells();
+    drawTitle(fadeA);
+  }
+
+  // ---------- Loop, HUD, controls ----------
+  let paused = false, last = performance.now();
+  let par = 0, parTo = 0;
+  let frames = 0, fpsT = last, fps = 0, hudT = 0, nextShoot = 8;
+
+  // Hint / HUD language: ?lang= wins, then saved site preference, then browser.
+  let pref = null;
+  try { pref = new URLSearchParams(location.search).get('lang'); } catch (e) {}
+  if (!pref) { try { pref = localStorage.getItem('lang'); } catch (e) {} }
+  if (!pref) pref = navigator.language || 'en';
+  const zh = String(pref).toLowerCase().startsWith('zh');
+  document.documentElement.lang = zh ? 'zh-Hant' : 'en';
+
+  function phaseName() {
+    let p = PHASES[0];
+    for (const q of PHASES) if (t >= q[0]) p = q;
+    return zh ? p[2] : p[1];
+  }
+  function updateHud(now) {
+    const tail = paused ? (zh ? '暫停' : 'paused') : `${fps} fps`;
+    const pct = (nS ? (100 * built / nS) : 0).toFixed(1) + '%';
+    hudEl.textContent = W < 640 ? `${phaseName()}  ${pct}  ${tail}`
+      : zh ? `階段 ${phaseName()}  完成 ${pct}  字元 ${letters.toLocaleString('en-US')}  ${tail}`
+           : `phase ${phaseName()}  built ${pct}  letters ${letters.toLocaleString('en-US')}  ${tail}`;
+    hudT = now;
+  }
+
+  let seeded = false;
+  function frame(now) {
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); // no jumps after a hidden tab
+    last = now;
+    if (needResize) {
+      resize();
+      if (!seeded) { seeded = true; if (reduced) { seedBoats(); seedCups(); } }
+      else if (reduced || t >= T.RIVER) { seedBoats(); seedCups(); }
+    }
+    if (!paused) {
+      const t1 = t, tc1 = titleClock(), typed1 = titleCount(tc1);
+      skyT += dt;
+      if (!reduced) {
+        // Linger on the finished town: the scene clock waits just before the fade for one more music loop.
+        if (t < T.FADE - 0.3) linger = 0;
+        if (linger < LINGER && t + dt >= T.FADE - 0.3) { t = Math.max(t, T.FADE - 0.3); linger += dt; } else t += dt;
+        if (t >= T.END) { t = 0; music('restart'); boats = []; cups = cups.filter(q => q.user); }
+        if (t > 3 && t < T.FADE && skyT > nextShoot) {
+          spawnShooter(W * (0.15 + 0.7 * Math.random()), H * (0.04 + 0.08 * Math.random()));
+          nextShoot = skyT + 10 + Math.random() * 6;
+        }
+        if (t1 < T.RIVER && T.RIVER <= t) { seedBoats(); seedCups(); }
+      }
+      frameNo++;
+      updateBoats(dt);
+      updateCups(dt);
+      updateFloats(dt);
+      updateShooters(dt);
+      rips = rips.filter(r => skyT - r.t0 < RIP_LIFE);
+      waves = waves.filter(w => skyT - w.t0 < WV_LIFE);
+      if (Math.abs(parTo - par) > 0.002) par += (parTo - par) * Math.min(1, dt * 1.6);
+      SH[0] = Math.round(-par * 1); SH[1] = Math.round(-par * 2); SH[2] = Math.round(-par * 3.5);
+      render(); dirty = false; frames++;
+      soundCues(t1, t, typed1, tc1);
+    } else if (dirty) { render(); dirty = false; frames++; }
+    if (now - fpsT >= 500) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; }
+    if (now - hudT >= 250) updateHud(now);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- Sound cues ----------
+  const crossed = (a, b, x) => a < x && x <= b;
+  function soundCues(a, b, typed1, tc1) {
+    if (!window.AsciiAudio || b < a) return;
+    if (crossed(a, b, T.MOON)) music('event', 'moon');
+    if (crossed(a, b, T.HOUSES)) music('event', 'build', { dur: T.HOUSES_DUR, low: 1 });
+    if (crossed(a, b, T.BRIDGE)) music('event', 'build', { dur: T.BRIDGE_DUR, warm: 1 });
+    if (crossed(a, b, T.LANTERNS)) music('event', 'hang', { dur: T.LANTERNS_DUR });
+    if (resolving > 0) music('event', 'resolve');
+    if (crossed(a, b, T.LIGHTS)) music('event', 'lights');
+    if (crossed(a, b, T.RIVER)) music('event', 'river');
+    const tc = titleClock(), nn = titleCount(tc);
+    if (nn > typed1) music('event', 'type', { space: (TITLE_A + TITLE_B)[nn - 1] === ' ' });
+    if (crossed(tc1, tc, TB_START + TITLE_B.length * TB_STEP + 0.1)) music('event', 'titleDone');
+    if (crossed(a, b, T.FADE)) music('event', 'fade');
+  }
+
+  function togglePause() { paused = !paused; dirty = true; updateHud(performance.now()); music(paused ? 'pause' : 'resume'); }
+  function replay() {
+    t = T_START; shooters = []; rips = []; floats = []; waves = []; boats = []; cups = [];
+    brT = moT = -99; paused = false; dirty = true; linger = 0;
+    if (reduced) { seedBoats(); seedCups(); }
+    music('resume'); music('restart');
+  }
+
+  // Hit tests in screen pixels (each landmark lives on its own parallax layer).
+  const isBuilt = t0 => reduced || (t >= t0 && t < T.FADE + T.FADE_DUR * 0.6);
+  function onBridge(x, y) {
+    const c = x / cw - SH[2] - 0.5, r = y / ch;
+    return r >= brTop - 1 && r <= rB + 1 && c >= bL - 3.5 && c <= bR + 3.5;
+  }
+  function onTown(x, y) {
+    const r = y / ch, c = x / cw;
+    if (r >= houseTop - 1 && r < hr) return true;
+    return lants.some(l => !l.br && Math.abs(l.c + SH[l.ly] + 0.5 - c) <= 3 && r >= l.r - 1.5 && r <= l.r + 3);
+  }
+  function onMoon(x, y) { return Math.hypot(x - (moonX + SH[0] * cw), y - moonY) < moonR * 3; }
+  function ripple(x, y, amp) {
+    if (rips.length > 12) rips.shift();
+    rips.push({ c: x / cw, r: y / ch, t0: skyT, amp });
+  }
+  function tapAt(x, y) {
+    const r = y / ch;
+    let b;
+    if (isBuilt(T.BRIDGE + T.BRIDGE_DUR * 0.6) && onBridge(x, y)) {
+      brT = skyT; music('event', 'bridge', { x: x / W });
+    } else if (r >= hr && (b = boatAt(x, y)) && (reduced || t >= T.RIVER)) {
+      if (b.row < 0) { b.row = skyT; b.lastRip = -9; }
+      music('event', 'boat', { x: x / W });
+    } else if (r >= hr) {
+      spawnCup(x, Math.min(y, (calmR - 3) * ch)); music('event', 'candle', { x: x / W });
+    } else if (isBuilt(T.LANTERNS) && onTown(x, y)) {
+      if (waves.length > 3) waves.shift();
+      waves.push({ c: x / cw - SH[1], r: r, t0: skyT, sp: Math.max(30, cols * 0.32) * (reduced ? 0.5 : 1) });
+      music('event', 'lanterns', { x: x / W });
+    } else if (onMoon(x, y)) {
+      moT = skyT; music('event', 'moonglow', { x: x / W });
+    } else {
+      spawnFloat(x, y, LANTC[(Math.random() * LANTC.length) | 0]); music('event', 'skylantern', { x: x / W });
+    }
+    dirty = true;
+  }
+
+  addEventListener('resize', () => { needResize = true; });
+  addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return; // leave Cmd/Ctrl+R alone
+    if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); togglePause(); }
+    else if (e.key === 'r' || e.key === 'R') replay();
+  });
+  // A press only counts as a tap if it moved less than 8 px; moving (or dragging a finger)
+  // shifts the parallax and trails soft ripples across the river.
+  let downX = 0, downY = 0, pressed = false, dragged = false, tapTimer = 0, tapResumed = false, lastRip = 0, ripX = -1e9, ripY = 0;
+  const setPar = e => { if (!reduced) parTo = clamp(e.clientX / W * 2 - 1, -1, 1); };
+  const moveRipple = e => {
+    if (e.clientY <= yH + ch || paused) return;
+    if (skyT - lastRip < 0.15 || Math.hypot(e.clientX - ripX, e.clientY - ripY) < cw * 3) return;
+    lastRip = skyT; ripX = e.clientX; ripY = e.clientY;
+    ripple(e.clientX, e.clientY, 0.6);
+  };
+  canvas.addEventListener('pointerdown', e => {
+    pressed = true; dragged = false; downX = e.clientX; downY = e.clientY;
+    if (e.pointerType !== 'mouse') setPar(e);
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (e.pointerType === 'mouse' || pressed) { setPar(e); moveRipple(e); }
+    if (pressed && Math.hypot(e.clientX - downX, e.clientY - downY) >= 8) dragged = true;
+  });
+  const ptrOff = () => { pressed = false; parTo = 0; };
+  canvas.addEventListener('pointerleave', ptrOff);
+  canvas.addEventListener('pointercancel', ptrOff);
+  canvas.addEventListener('pointerup', e => {
+    const wasTap = pressed && !dragged;
+    pressed = false;
+    if (e.pointerType !== 'mouse') parTo = 0;
+    if (e.button > 0 || !wasTap) return;
+    if (tapTimer) { clearTimeout(tapTimer); tapTimer = 0; if (!tapResumed) togglePause(); return; }
+    tapTimer = setTimeout(() => { tapTimer = 0; }, 280);
+    tapResumed = paused;
+    if (paused) { togglePause(); return; }   // a tap on the paused scene just resumes it
+    tapAt(e.clientX, e.clientY);
+  });
+
+  // Touch screens have no keyboard, and the full hint would not fit on a phone.
+  const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+  hintEl.textContent = touch || innerWidth < 640
+    ? (zh ? '點橋·燈籠·河:水燈·船·天空' : 'tap bridge · lanterns · river · boat · sky')
+    : (zh ? '點來遠橋亮燈敲鐘 · 點燈籠串搖曳 · 點河面放水燈 · 點小船划過 · 點天空:月光/天燈 · 空白鍵 暫停 · R 重播 · M 音樂'
+          : 'click Covered Bridge · lantern strings · river: candle · boat: row · sky: moon / lantern · Space pause · R replay · M music');
+
+  // Debug hooks for the test harness: geometry and state, read only.
+  window.__hoian = {
+    geo: () => ({ W, H, cw, ch, cols, rows, hr, rb, rB, kcB, hb, bL, bR, brTop, tplTop, houseTop, canopyTop, calmR, moonX, moonY, moonR, SH: SH.slice(),
+      lants: lants.length, poles: poles.map(p => [p.c, p.r]), boats: boats.map(b => [Math.round(b.x), b.r]) }),
+    state: () => JSON.stringify({ t: +t.toFixed(2), skyT: +skyT.toFixed(2), linger: +linger.toFixed(2), typed, brT: +brT.toFixed(1), moT: +moT.toFixed(1), waves: waves.length, cups: cups.length, user: cups.filter(q => q.user).length,
+      rowing: boats.filter(b => b.row >= 0).length, floats: floats.length, rips: rips.length, paused, par: +par.toFixed(2) })
+  };
+
+  // Score: an original piece in a central-Vietnamese flavour, A minor pentatonic (A C D E G) with "oán"-style
+  // bends, at 120 bpm, 12 bars = one 24 s scene loop (restarted every loop). Bars 0-1: dan tranh tremolo
+  // arpeggios over an open-fifth drone and a first dan bau call; bars 2-9: a gentle boat-song lilt with mo
+  // woodblock on 1 and 3, a soft drum and bass, rolling tranh figures and the dan bau tune, whose sliding bends
+  // are imitated with oscillator glides and a slow vibrato, answered by the sao bamboo flute from bar 6;
+  // bars 10-11: the groove drops out and the dan bau closes the phrase for the fade.
+  if (window.AsciiAudio) AsciiAudio.init({
+    bpm: 48 * 60 / T.END, master: 0.72, reverb: 0.32, reverbTime: 3.2,
+    build(a) {
+      const c = a.ctx, TR = AsciiAudio.transpose, FQ = AsciiAudio.freq, N = AsciiAudio.notes, LOOP = 48;
+      const SC = ['A3', 'C4', 'D4', 'E4', 'G4', 'A4', 'C5', 'D5', 'E5', 'G5', 'A5', 'C6'];
+      const ROOTS = ['A2', 'A2', 'A2', 'D2', 'E2', 'A2', 'G2', 'C3', 'D2', 'E2', 'A2', 'A2'];
+      const SHIFT = [0, 0, 0, 2, 3, 0, 4, 1, 2, 3, 0, 0];
+      const PADS = { A2: ['A3', 'E4', 'A4'], D2: ['D3', 'A3', 'D4'], E2: ['E3', 'B3', 'E4'], G2: ['G3', 'D4', 'G4'], C3: ['C4', 'G4', 'C5'] };
+      // Dan bau: a near-pure tone with a plucked onset, scooping into the note and sliding out of it.
+      const bau = (tt, note, dur, o = {}) => {
+        const f = FQ(note), vel = o.vel == null ? 0.5 : o.vel, end = tt + Math.max(0.2, dur), stop = end + 1.4;
+        const out = a._out({ pan: o.pan == null ? 0.12 : o.pan, bus: o.bus }, o.wet == null ? 0.45 : o.wet);
+        const g = c.createGain(); g.connect(out);
+        const peak = vel * 0.2;
+        g.gain.setValueAtTime(0, tt);
+        g.gain.linearRampToValueAtTime(peak, tt + 0.012);
+        g.gain.setTargetAtTime(peak * 0.55, tt + 0.012, 0.35);
+        g.gain.setTargetAtTime(0, end, 0.22);
+        const g2 = c.createGain(); g2.gain.value = 0.2; g2.connect(g);
+        const g3 = c.createGain(); g3.gain.value = 0.07; g3.connect(g);
+        const oscs = [[a._osc('sine', f, tt, stop, g), 1], [a._osc('triangle', f, tt, stop, g2), 1], [a._osc('sine', f * 2, tt, stop, g3), 2]];
+        for (const [os, m] of oscs) {
+          const F = os.frequency;
+          if (o.from) { F.setValueAtTime(f * m * Math.pow(2, o.from / 12), tt); F.exponentialRampToValueAtTime(f * m, tt + (o.scoop || 0.16)); }
+          if (o.to) { const gs = Math.min(dur * 0.5, o.glide || 0.3); F.setValueAtTime(f * m, end - gs); F.exponentialRampToValueAtTime(f * m * Math.pow(2, o.to / 12), end); }
+        }
+        const lfo = c.createOscillator(), lg = c.createGain(), lg2 = c.createGain();
+        lfo.frequency.value = 4.8;
+        lg.gain.setValueAtTime(0, tt); lg.gain.linearRampToValueAtTime(f * 0.012, tt + Math.min(0.7, dur * 0.7));
+        lg2.gain.value = 2;
+        lfo.connect(lg); lg.connect(oscs[0][0].frequency); lg.connect(oscs[1][0].frequency); lg.connect(lg2); lg2.connect(oscs[2][0].frequency);
+        lfo.start(tt); lfo.stop(stop);
+        a.noise(tt, { dur: 0.03, filter: 'bandpass', freq: Math.min(8000, f * 3), q: 3, vel: vel * 0.22, pan: o.pan == null ? 0.12 : o.pan, wet: 0.1, bus: o.bus });
+      };
+      // Dan tranh: bright plucked zither strings with a faint octave tine.
+      const tranh = (tt, note, vel, pan = -0.25, bus) => {
+        a.pluck(tt, note, 0.9, { type: 'triangle', vel, pan, wet: 0.35, bus });
+        a.pluck(tt, note, 0.3, { type: 'sawtooth', vel: vel * 0.22, pan, wet: 0.2, bus });
+        a.musicBox(tt + 0.003, TR(note, 12), 0.5, { vel: vel * 0.1, pan: -pan, wet: 0.4, bus });
+      };
+      // Tranh tremolo: a quick repeated pluck that fades, as the zither player's finger flutters.
+      const trem = (tt, note, n, vel, pan) => { for (let i = 0; i < n; i++) tranh(tt + i * 0.075, note, vel * (1 - i / (n + 2)), pan); };
+      // Sao: bamboo flute, a soft triangle lead with a breath of noise.
+      const sao = (tt, note, dur, vel, bus) => {
+        a.lead(tt, note, dur, { vel, cutoff: 2600, pan: -0.2, wet: 0.5, bus });
+        a.noise(tt, { dur: Math.min(0.3, dur), filter: 'bandpass', freq: FQ(note) * 2, q: 2, attack: 0.04, vel: vel * 0.16, pan: -0.2, wet: 0.3, bus });
+      };
+      // Mo: a hollow woodblock.
+      const mo = (tt, vel, hi, bus) => {
+        const g = c.createGain(); g.connect(a._out({ pan: 0.3, bus }, 0.15));
+        g.gain.setValueAtTime(0, tt); g.gain.linearRampToValueAtTime(vel * 0.2, tt + 0.002); g.gain.setTargetAtTime(0, tt + 0.002, 0.03);
+        a._osc('sine', hi ? 1240 : 900, tt, tt + 0.3, g);
+        a.noise(tt, { dur: 0.03, filter: 'bandpass', freq: hi ? 2700 : 2000, q: 4, vel: vel * 0.35, pan: 0.3, wet: 0.05, bus });
+      };
+      // Dan bau lines: NOTE:beats[:scoop semitones[:slide-out semitones]].
+      const line = s => {
+        const ev = []; let beat = 0;
+        s.split(/\s+/).filter(x => x && x !== '|').forEach(tok => {
+          const [n, bt = '1', fr = '0', to = '0'] = tok.split(':');
+          const beats = +bt;
+          if (n !== 'r') ev.push({ beat, beats, note: n, from: +fr, to: +to });
+          beat += beats;
+        });
+        ev.beats = beat;
+        return ev;
+      };
+      const playBau = vel => (tt, e) => bau(tt, e.note, e.sec * 0.96, { from: e.from, to: e.to, vel, scoop: e.from ? 0.22 : 0, glide: Math.min(0.45, e.sec * 0.35) });
+
+      a.every(0.5, (tt, s) => {
+        const beat = (s * 0.5) % LOOP, bar = Math.floor(beat / 4), q = beat % 4;
+        const root = ROOTS[bar], groove = bar >= 2 && bar <= 9;
+        if (q === 0 && bar < 11) a.pad(tt, PADS[root], a.beats(bar === 10 ? 7 : 4), { vel: groove ? 0.22 : 0.32, cutoff: 850, attack: 0.7, release: 1.8 });
+        if (groove) {
+          // Tranh figures: a lilting rise-and-fall on the pentatonic, shifting with the bar.
+          const RUN = [0, 3, 5, 4, 2, 4, 3, 1];
+          tranh(tt, SC[Math.min(SC.length - 1, RUN[s % 8] + SHIFT[bar])], (s & 1) ? 0.1 : 0.16);
+          if (q === 0 || q === 2) mo(tt, q === 0 ? 0.3 : 0.18, false);
+          if (q === 3.5) mo(tt, 0.12, true);
+          if (q === 0) a.thud(tt, { freq: 100, vel: 0.4, bus: 'music' });
+          if (q === 0) a.bass(tt, root, a.beats(2.5), { vel: 0.44 });
+          if (q === 3) a.bass(tt, TR(root, 7), a.beats(0.9), { vel: 0.28 });
+          if (q === 0 && (bar === 2 || bar === 6)) a.noise(tt, { dur: 1.2, filter: 'highpass', freq: 5000, attack: 0.003, vel: 0.1, pan: 0.2, wet: 0.4 });
+        } else {
+          // Intro and outro: tremolo arpeggio, a single woodblock per bar.
+          if (q % 1 === 0 && bar < 10) trem(tt, SC[[0, 2, 5, 3][q]], 3, 0.17, -0.3);
+          if (q === 0) { a.bass(tt, root, a.beats(3.5), { vel: 0.28 }); mo(tt, 0.12, false); }
+          if (bar === 10 && q === 2) mo(tt, 0.09, true);
+        }
+      });
+      a.part(line('E5:2:-2 D5:1 C5:1:0:-2'), playBau(0.42), { length: LOOP, offset: 4 });
+      a.part(line('A4:2:-3 C5:1 D5:1 | E5:3:0:-2 D5:1 | C5:1.5 D5:.5 E5:1 G5:1:2 | A5:4:-2:-3'), playBau(0.5), { length: LOOP, offset: 8 });
+      a.part(line('G5:2:2 E5:1 D5:1 | E5:1 D5:1 C5:2:0:-2 | D5:1.5 E5:.5 D5:1 C5:1 | A4:4:-2'), playBau(0.48), { length: LOOP, offset: 24 });
+      a.part(line('C5:1:-2 D5:1 E5:2:0:-3 | A4:4:2:-2'), playBau(0.42), { length: LOOP, offset: 40 });
+      a.part(N('r:2 E6:2 | D6:1 C6:1 A5:2 | r:2 C6:1 D6:1 | E6:2 G6:1 E6:1'), (tt, e) => sao(tt, e.note, e.sec * 0.92, 0.15), { length: LOOP, offset: 24 });
+
+      // Sound effects in sync with the picture.
+      const SP = ['A5', 'C6', 'D6', 'E6', 'G6', 'A6'];
+      const pan = x => ((x == null ? 0.5 : x) * 2 - 1) * 0.8;
+      a.on('moon', (a, d, t) => a.chime(t, 'E5', 3, { vel: 0.14 }));
+      a.on('build', (a, d, t) => a.sweep(t, d.dur || 2, { from: d.low ? 80 : 200, to: d.low ? 700 : 1300, q: 2.2, attack: (d.dur || 2) * 0.85, vel: 0.2, bus: 'sfx', wet: 0.3 }), { gap: 0.5 });
+      a.on('hang', (a, d, t) => { for (let i = 0; i < 8; i++) a.tick(t + i * (d.dur || 2) / 9, { vel: 0.07, bell: 1 }); });
+      a.on('resolve', (a, d, t) => a.tick(t, { vel: 0.05 }), { gap: 0.13 });
+      a.on('lights', (a, d, t) => { SC.slice(4).forEach((n, i) => tranh(t + i * 0.09, n, 0.16, -0.6 + i * 0.16, 'sfx')); a.sparkle(t + 0.8, { count: 6, vel: 0.1, notes: SP }); });
+      a.on('river', (a, d, t) => { a.noise(t, { dur: 2, filter: 'lowpass', freq: 600, freqEnd: 250, attack: 0.8, vel: 0.12, bus: 'sfx', wet: 0.4 }); sao(t + 0.4, 'A5', 1.4, 0.14, 'sfx'); });
+      a.on('type', (a, d, t) => { if (!d.space) a.tick(t, { vel: 0.16 }); }, { gap: 0.05 });
+      a.on('titleDone', (a, d, t) => { a.chime(t, 'A5', 3, { vel: 0.2 }); bau(t, 'E5', 2.4, { from: -2, scoop: 0.3, to: -5, glide: 0.8, vel: 0.36, bus: 'sfx' }); });
+      a.on('fade', (a, d, t) => a.sweep(t, T.FADE_DUR, { from: 3000, to: 300, q: 1.2, attack: 0.8, vel: 0.12, bus: 'sfx', wet: 0.6 }));
+      // Taps.
+      a.on('bridge', (a, d, t) => {
+        // The bridge's lights run across it and the little temple bell is struck once.
+        const p = pan(d.x);
+        ['A4', 'C5', 'D5', 'E5', 'G5', 'A5'].forEach((n, i) => tranh(t + i * 0.12, n, 0.32, p - 0.3 + i * 0.12, 'sfx'));
+        a.bell(t + 0.2, 'E6', 2.6, { vel: 0.26, bus: 'sfx', pan: p, wet: 0.6 });
+        a.bell(t + 0.2, 'B6', 1.6, { vel: 0.08, bus: 'sfx', pan: p, wet: 0.6 });
+      }, { gap: 0.4 });
+      a.on('lanterns', (a, d, t) => {
+        // A breath of wind through the canopy and a cascade of soft chimes as the lanterns sway.
+        const p = pan(d.x);
+        a.whoosh(t, { dur: 1.4, freq: 300, freqEnd: 1100, q: 0.7, vel: 0.12, pan: p });
+        ['E6', 'D6', 'C6', 'A5', 'G5', 'E5'].forEach((n, i) => a.ding(t + 0.08 + i * 0.12, n, { vel: 0.08, pan: p + (i - 2.5) * 0.12 }));
+        tranh(t + 0.8, 'A4', 0.28, p, 'sfx');
+      }, { gap: 0.3 });
+      a.on('candle', (a, d, t) => {
+        // The cup set on the water: a soft plop, a ripple, a rising dan bau note.
+        const p = pan(d.x);
+        a.pop(t, { freq: 240, vel: 0.14, pan: p });
+        a.noise(t + 0.05, { dur: 0.8, filter: 'lowpass', freq: 700, freqEnd: 200, attack: 0.05, vel: 0.12, pan: p, bus: 'sfx', wet: 0.4 });
+        bau(t + 0.15, 'A4', 1.6, { from: -5, scoop: 0.5, to: 2, glide: 0.4, vel: 0.55, bus: 'sfx', pan: p });
+      }, { gap: 0.25 });
+      a.on('boat', (a, d, t) => {
+        // Oar strokes in the water and a boatman's flute call.
+        const p = pan(d.x);
+        for (let i = 0; i < 4; i++) a.noise(t + i * 0.34, { dur: 0.3, filter: 'bandpass', freq: 500, freqEnd: 900, q: 1.5, attack: 0.08, vel: 0.2, pan: p, bus: 'sfx', wet: 0.35 });
+        sao(t + 0.2, 'E6', 0.5, 0.2, 'sfx'); sao(t + 0.75, 'D6', 0.35, 0.18, 'sfx'); sao(t + 1.1, 'A5', 1.2, 0.18, 'sfx');
+      }, { gap: 0.4 });
+      a.on('moonglow', (a, d, t) => {
+        const p = pan(d.x);
+        a.pad(t, ['A4', 'E5', 'A5'], 2.6, { vel: 0.6, attack: 0.8, release: 1.8, cutoff: 1800, bus: 'sfx', pan: p });
+        a.chime(t + 0.3, 'E6', 3, { vel: 0.18 });
+        a.sparkle(t + 0.9, { count: 6, vel: 0.12, notes: SP, spread: 0.1 });
+      }, { gap: 0.5 });
+      a.on('skylantern', (a, d, t) => {
+        const p = pan(d.x);
+        a.whoosh(t, { dur: 1.3, freq: 300, freqEnd: 1400, q: 0.8, vel: 0.12, pan: p });
+        ['A4', 'C5', 'E5', 'A5'].forEach((n, i) => tranh(t + 0.1 + i * 0.16, n, 0.32, p, 'sfx'));
+      }, { gap: 0.3 });
+      a.on('shoot', (a, d, t) => { a.whoosh(t, { dur: 0.6, freq: 2000, freqEnd: 6500, q: 1.4, vel: 0.06, pan: pan(d.x), wet: 0.5 }); a.ding(t + 0.25, 'E7', { vel: 0.04, pan: pan(d.x) }); }, { gap: 0.3 });
+    }
+  });
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
