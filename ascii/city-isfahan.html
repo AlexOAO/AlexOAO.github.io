@@ -1,0 +1,1536 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ASCII Isfahan at Night | Alex Li (李翔緯)</title>
+  <meta name="description" content="Isfahan at night drawn entirely with coloured ASCII characters: Si-o-se-pol, the long two-storey bridge of 33 arches, glows warm gold across the Zayanderud, each lit arch and its reflection forming a glowing ellipse, while the turquoise tiled dome and minarets of the Shah Mosque rise beyond the city lights and the far mountains. Tap the bridge to run its arch lights, an arch for a soft musical echo, the dome for shimmering tiles, the river for ripples and the sky for shooting stars. Vanilla JS on a single canvas.">
+  <meta name="theme-color" content="#060a1e">
+  <link rel="icon" type="image/svg+xml" href="/assets/images/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Inter:wght@400;500;600;800&display=swap">
+  <style>
+    :root {
+      --bg: #0b1120;
+      --sky: #060a1e;
+      --text: #f4efe2;
+      --muted: #b9b4cf;
+      --accent: #fbbf24;
+      --mono: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    }
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: var(--sky);
+      color: var(--text);
+      font-family: Inter, "Noto Sans TC", system-ui, sans-serif;
+    }
+    canvas {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100vh;
+      height: 100svh;
+      display: block;
+      touch-action: none; /* taps light things up, drags move the parallax and ripple the river */
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      cursor: pointer;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px; height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+    .back {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      z-index: 2;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      background: rgba(70, 48, 16, 0.4);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      backdrop-filter: blur(4px);
+      transition: background 0.2s, border-color 0.2s;
+    }
+    .back:hover, .back:focus-visible {
+      background: rgba(251, 191, 36, 0.24);
+      border-color: var(--accent);
+      outline: none;
+    }
+    .hud, .hint {
+      position: fixed;
+      z-index: 1;
+      bottom: 12px;
+      color: var(--muted);
+      opacity: 0.8;
+      font: 11px/1.4 var(--mono);
+      white-space: pre;
+      pointer-events: none;
+      max-width: calc(100% - 24px);
+      overflow: hidden;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    }
+    .hud { left: 12px; }
+    .hint {
+      right: 12px;
+      font-family: Inter, "Noto Sans TC", system-ui, sans-serif;
+    }
+    @media (max-width: 640px) {
+      .hud, .hint { font-size: 10px; }
+      .hint { bottom: 30px; } /* stack above the HUD on narrow screens */
+    }
+  </style>
+</head>
+<body>
+  <h1 class="sr-only">ASCII Isfahan at Night</h1>
+  <a class="back" href="./">← ASCII</a>
+  <canvas id="c" role="img" aria-label="Animated night view of Isfahan drawn with coloured ASCII characters: a small moon and stars over low hazy mountains and the city lights, the Shah Mosque's turquoise tiled dome on its drum with its great portal and four slender minarets, the Ali Qapu palace with its columned veranda, plane trees along the far bank, and Si-o-se-pol, the long two-storey bridge of 33 arches, resolving into place and lighting up warm gold across the Zayanderud, where each lit arch and its reflection form a glowing ellipse, then the title Isfahan at Night; tapping the bridge runs a wave of light along its arches, tapping an arch plays a soft echo that hops from arch to arch, tapping the dome makes its tile patterns shimmer, tapping the river sends ripples through the reflections and tapping the sky brings a shooting star"></canvas>
+  <div class="hud" id="hud" aria-hidden="true"></div>
+  <div class="hint" id="hint"></div>
+
+<script src="ascii-audio.js"></script>
+<script>
+(() => {
+  'use strict';
+
+  // ---------- Timeline (seconds of scene time, one 24 s loop) ----------
+  const T = {
+    MOON: 0.3, FAR: 1.0,                    // moon, then the mountains and the city
+    MOSQ: 2.8, MOSQ_DUR: 2.8,               // Shah Mosque: portal, drum, dome, minarets, bottom -> top
+    SIDE: 5.4, SIDE_DUR: 1.3,               // Ali Qapu
+    BRIDGE: 6.8, BRIDGE_DUR: 3.2,           // Si-o-se-pol resolves from the middle outward
+    ARCHES: 10.4, ARCH_DUR: 1.6,            // the arch lights come on, running out to both banks
+    FLOOD: 12.0, FLOOD_DUR: 1.4,            // floodlights climb the dome
+    REFL: 13.2,
+    TITLE: 15.4,                            // "ISFAHAN", then " AT NIGHT"
+    FADE: 21.0, FADE_DUR: 2.4, END: 24.0
+  };
+  const FLOODT = [T.FLOOD, T.FLOOD - 0.7, T.FLOOD - 0.4];   // Shah Mosque, (unused), Ali Qapu
+  const PHASES = [[0, 'sky', '天空'], [T.FAR, 'mountains', '群山'], [T.MOSQ, 'shah mosque', '伊瑪目清真寺'], [T.SIDE, 'domes', '圓頂'],
+    [T.BRIDGE, 'bridge', '三十三孔橋'], [T.ARCHES, 'arch lights', '拱燈'], [T.FLOOD, 'floodlights', '投光燈'], [T.REFL, 'reflections', '倒影'],
+    [17.8, 'hold', '停留'], [T.FADE, 'fade', '淡出']];
+  const TITLE_A = 'ISFAHAN', TITLE_B = ' AT NIGHT';
+  const TA_STEP = 0.14, TB_START = T.TITLE + 1.4, TB_STEP = 0.11;
+
+  const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const T_START = reduced ? 18.5 : 0;   // reduced motion: open (and stay) on the finished night view
+  const RES = 0.45;                     // seconds a cell spends as scrambled glyphs before it resolves
+  const NB = 33;                        // Si-o-se-pol: thirty-three arches
+  const MONO = 'Menlo, Consolas, "DejaVu Sans Mono", monospace';
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  // Stateless integer hash -> [0, 1).
+  function hash2(a, b) {
+    let h = Math.imul(a ^ Math.imul(b, 0x9E3779B1), 0x85EBCA6B);
+    h ^= h >>> 13; h = Math.imul(h, 0xC2B2AE35); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const smooth = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+  // Smooth 2D value noise from the hash lattice.
+  function vnoise(x, y) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    let fx = x - xi, fy = y - yi;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+    return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
+  }
+
+  // ---------- Sky / water texture: tileable value-noise fbm ----------
+  const CNX = 256, CNY = 64;
+  const NOISE = new Float32Array(CNX * CNY);
+  (function buildNoise() {
+    const r = mulberry32(1602);
+    let amp = 1, tot = 0;
+    for (let o = 0; o < 5; o++) {
+      const gx = 6 << o, gy = Math.min(3 << o, 32);
+      const lat = new Float32Array(gx * gy);
+      for (let i = 0; i < lat.length; i++) lat[i] = r();
+      for (let y = 0; y < CNY; y++) {
+        const fy = y / CNY * gy, y0 = fy | 0, ty = smooth(fy - y0), y1 = (y0 + 1) % gy;
+        for (let x = 0; x < CNX; x++) {
+          const fx = x / CNX * gx, x0 = fx | 0, tx = smooth(fx - x0), x1 = (x0 + 1) % gx;
+          const a = lat[y0 * gx + x0], b = lat[y0 * gx + x1], c = lat[y1 * gx + x0], d = lat[y1 * gx + x1];
+          NOISE[y * CNX + x] += amp * (a + (b - a) * tx + (c - a + (a - b - c + d) * tx) * ty);
+        }
+      }
+      tot += amp; amp *= 0.5;
+    }
+    let lo = 1e9, hi = -1e9;
+    for (let i = 0; i < NOISE.length; i++) { const v = NOISE[i] / tot; NOISE[i] = v; if (v < lo) lo = v; if (v > hi) hi = v; }
+    for (let i = 0; i < NOISE.length; i++) NOISE[i] = (NOISE[i] - lo) / (hi - lo);
+  })();
+  function noise(u, v) {
+    u = (u - Math.floor(u)) * CNX; v = (v - Math.floor(v)) * CNY;
+    const x0 = u | 0, y0 = v | 0, fx = u - x0, fy = v - y0;
+    const x1 = (x0 + 1) & (CNX - 1), y1 = (y0 + 1) & (CNY - 1), r0 = y0 * CNX, r1 = y1 * CNX;
+    const a = NOISE[r0 + x0], b = NOISE[r0 + x1], c = NOISE[r1 + x0], d = NOISE[r1 + x1];
+    return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fy;
+  }
+
+  // ---------- Glyphs ----------
+  const CH = [' '];
+  const ci = s => { let i = CH.indexOf(s); if (i < 0) { CH.push(s); i = CH.length - 1; } return i; };
+  const set = s => Uint8Array.from([...s].map(ci));
+  const G_WATER = set('_-~=~-.~');
+  const G_RES = set('01#%&*+=?/\\$@x');
+  const C = {};
+  for (const s of '.:-_=~+*^/\\|#()[]<>HnoiOv0@\'`,!%x&u') C[s] = ci(s);
+  // Glyphs flipped upside down in the mirror, so an arch's outline reads in its reflection.
+  const FLIP = new Uint8Array(256);
+  for (const [a, b] of [['/', '\\'], ['\\', '/'], ['n', 'u'], ['^', 'v'], ['v', '^']]) FLIP[C[a]] = C[b];
+
+  // ---------- Colours [r, g, b] ----------
+  const WHITE = [255, 255, 255];
+  // Shah Mosque tiles: turquoise and lapis, cream arabesques, gold-lit portal niche.
+  const TQ = [70, 204, 212], NAVY = [16, 34, 70], LAPIS = [44, 96, 176], CREAM = [242, 228, 182], GOLD = [255, 214, 130];
+  const NICHE = [255, 184, 100], BUFF = [204, 166, 118], ALEM = [255, 222, 140], SHIMC = [236, 255, 250];
+  // Ali Qapu (buff brick, lit talar).
+  const ALI = { wall: [196, 154, 108], col: [222, 186, 132], talar: [255, 196, 110], win: [255, 202, 120] };
+  // Si-o-se-pol: yellow-buff brick floodlit warm, gold arch light.
+  const BRW = [214, 152, 92], BRP = [176, 122, 80], BRC = [240, 186, 120], ARCHL = [255, 178, 84], VAULT = [255, 222, 148];
+  const GALL = [255, 204, 124], PLIN = [168, 124, 88], CHASEC = [255, 244, 214];
+  const MTN_FAR = [66, 72, 114], MTN_NEAR = [42, 46, 80];
+  const CITY_FAR = [56, 54, 84], CITY_NEAR = [60, 48, 56], DOMEC = [120, 108, 112];
+  const WIN_WARM = [255, 196, 120], WIN_COOL = [176, 204, 255];
+  const LAMP = [255, 200, 110], STONE = [104, 86, 74], LEAF = [30, 52, 42], LEAF_L = [92, 96, 60];
+  const RIP = [170, 214, 255];
+  const sc = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+  const mixc = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+
+  // Colour keys: 5 bits per channel, so fillStyle changes once per quantised colour.
+  const NKEY = 32768;
+  const COLSTR = new Array(NKEY);
+  const colStr = k => COLSTR[k] || (COLSTR[k] = `rgb(${(k >> 10) * 8 + 4},${((k >> 5) & 31) * 8 + 4},${(k & 31) * 8 + 4})`);
+  const counts = new Uint32Array(NKEY);
+
+  // ---------- Canvas, grid, layout ----------
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const hudEl = document.getElementById('hud');
+  const hintEl = document.getElementById('hint');
+  const back = document.createElement('canvas'), bctx = back.getContext('2d', { willReadFrequently: true });
+  const emis = document.createElement('canvas'), ectx = emis.getContext('2d', { willReadFrequently: true });
+  const glow = document.createElement('canvas'), gctx = glow.getContext('2d');
+  const halo = document.createElement('canvas'), hctx = halo.getContext('2d');
+  let bImg = null, eImg = null;
+
+  let W = 0, H = 0, fs = 9, cw = 5, ch = 10, cols = 0, rows = 0, n = 0, hr = 0, yH = 0, port = false;
+  let Sw = 0, sx0 = 0, cellFont = '';
+  let CR, CG, CB, CK, EMI, LAY, HSH, keys, order;
+  let needResize = true, dirty = true;
+  let moonX = 0, moonY = 0, moonR = 0;
+  const U = u => sx0 + u * Sw;            // stage fraction -> px
+  const colU = u => Math.round(U(u) / cw);
+
+  // Landmark geometry for hit tests.
+  const SHAH = { kc: 0, cx: 0, base: 0, s: 1, back: 26 };
+  const SIDE = [null, null];               // [unused, Ali Qapu] { kc, cx, base, s, w, h }
+  // Si-o-se-pol in px: bay width, arch half-width, heights above the water line.
+  let bay = 7, b0 = 0, b1 = 0, rBT = 0, Hb = 0, yW = 0;
+  let BP = 0, AP = 0, HPL = 0, HAP = 0, HSC0 = 0, HSC1 = 0, HG0 = 0, HGS = 0, GW = 0, GRHO = 0, HGA = 0, HC0 = 0, HC1 = 0, TR = 0;
+  let titleY = 0, titleF = 30;
+  // Sprites: every static cell of the scene, with its lit colour, build time and light group.
+  let nS = 0, sC, sR, sCh, sRr, sGg, sBb, sE, sGrp, sT0, sOn, sL, sX, sY, sF, sU;
+
+  const G_STATIC = 0, G_WIN = 1, G_MOSQ = 2, G_BR = 3, G_ARCH = 4, G_LAMP = 5, G_HILL = 6;
+  const F_EDGE = 1, F_WIN = 2, F_TIP = 4, F_TILE = 8, F_DOME = 16, F_OPEN = 32, F_GAL = 64, F_LANT = 128;
+
+  function resize() {
+    needResize = false;
+    W = canvas.clientWidth || innerWidth;
+    H = canvas.clientHeight || innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    fs = clamp(Math.round(Math.min(W, H * 1.2) / 116), W < 500 ? 6 : 7, 11);   // phones: finer cells so the arches stay crisp
+    cellFont = `${fs}px ${MONO}`;
+    ctx.font = cellFont;
+    cw = ctx.measureText('M').width || fs * 0.6;
+    ch = Math.round(fs * 1.15);
+    cols = Math.ceil(W / cw);
+    rows = Math.ceil(H / ch);
+    n = cols * rows;
+    port = W / H < 0.9;
+    hr = Math.round(H * (port ? 0.66 : 0.645) / ch);
+    yH = hr * ch;
+    Sw = Math.min(W, H * 1.75);
+    sx0 = (W - Sw) / 2;
+
+    CR = new Float32Array(n); CG = new Float32Array(n); CB = new Float32Array(n);
+    CK = new Uint8Array(n); EMI = new Uint8Array(n); LAY = new Uint8Array(n);
+    keys = new Uint16Array(n); order = new Int32Array(n);
+    HSH = new Uint8Array(n);
+    const r = mulberry32(77);
+    for (let i = 0; i < n; i++) HSH[i] = (r() * 256) | 0;
+    back.width = cols; back.height = rows; bImg = bctx.createImageData(cols, rows);
+    emis.width = cols; emis.height = rows; eImg = ectx.createImageData(cols, rows);
+    glow.width = cols; glow.height = rows; halo.width = cols; halo.height = rows;
+
+    titleF = Math.round(clamp(Math.min(W * 0.08, H * 0.062), 20, 60));
+    titleY = yH + (H - yH) * 0.68;
+
+    buildScene();
+    dirty = true;
+  }
+
+  // ---------- Scene construction ----------
+  let A = null;
+  function add(L, c, r, g, rgb, e, grp, t0, on, x, y, f, u) {
+    if (c < -8 || c >= cols + 8 || r < 0 || r >= hr) return;
+    A.c.push(c); A.r.push(r); A.g.push(g); A.R.push(rgb[0]); A.G.push(rgb[1]); A.B.push(rgb[2]); A.e.push(e || 0);
+    A.grp.push(grp); A.t0.push(t0); A.on.push(on || 0); A.l.push(L); A.x.push(x || 0); A.y.push(y || 0); A.f.push(f || 0); A.u.push(u || 0);
+  }
+
+  function buildScene() {
+    A = { c: [], r: [], g: [], R: [], G: [], B: [], e: [], grp: [], t0: [], on: [], l: [], x: [], y: [], f: [], u: [] };
+    // Bridge frame first: everything else stands on the far bank behind its parapet.
+    yW = hr * ch;
+    Hb = H * (port ? 0.13 : 0.145);
+    rBT = hr - Math.round(Hb / ch);
+    SHAH.s = Math.min(H * (port ? 0.4 : 0.37) / 62, Sw * (port ? 0.5 : 0.3) / 34);
+    SHAH.kc = colU(0.5); SHAH.cx = (SHAH.kc + 0.5) * cw; SHAH.base = (rBT + 2) * ch; SHAH.back = port ? 25 : 29;
+    if (!port) { moonX = U(0.87); moonY = H * 0.12; } else { moonX = U(0.84); moonY = H * 0.075; }
+    moonR = Math.max(ch * 1.9, Math.min(W, H) * 0.038);
+
+    buildMountains();
+    buildCity();
+    SIDE[0] = null;
+    if (!port) buildAliQapu(); else SIDE[1] = null;
+    buildShah();
+    buildFarTrees();
+    buildBridge();
+    buildBanks();
+
+    nS = A.c.length;
+    sC = Int16Array.from(A.c); sR = Int16Array.from(A.r); sCh = Uint8Array.from(A.g);
+    sRr = Float32Array.from(A.R); sGg = Float32Array.from(A.G); sBb = Float32Array.from(A.B); sE = Uint8Array.from(A.e.map(v => clamp(v, 0, 255)));
+    sGrp = Uint8Array.from(A.grp); sT0 = Float32Array.from(A.t0); sOn = Float32Array.from(A.on); sL = Uint8Array.from(A.l);
+    sX = Float32Array.from(A.x); sY = Float32Array.from(A.y); sF = Uint8Array.from(A.f); sU = Float32Array.from(A.u);
+    A = null;
+  }
+
+  // ---------- Mountains: one smooth hazy massif, shaded from the gradient of its height field ----------
+  function buildMountains() {
+    const base = rBT + 2;
+    const ranges = [
+      { col: MTN_FAR, Hm: H * (port ? 0.17 : 0.22), f: 0.011, seed: 3.3, t: 0, k: 0.82 },
+      { col: MTN_NEAR, Hm: H * (port ? 0.09 : 0.12), f: 0.016, seed: 7.9, t: 0.3, k: 0.95 }
+    ];
+    for (const R of ranges) {
+      const top = c => base + 0.5 - R.Hm * (0.34 + 0.46 * vnoise(c * R.f, R.seed) + 0.2 * vnoise(c * R.f * 3.1, R.seed + 2)) / ch;
+      for (let c = -7; c < cols + 8; c++) {
+        const yf = top(c), r0 = Math.floor(yf);
+        // Moon on the right: faces whose height falls to the right catch it, the others stay in shadow.
+        const sl = (top(c + 1.5) - top(c - 1.5)) / 3;
+        const lit = clamp(0.84 + 2.4 * sl, 0.5, 1.4);
+        for (let r = r0; r <= base; r++) {
+          const tj = T.FAR + R.t + clamp(c / cols, 0, 1) * 1.1 + hash2(c, r) * 0.2 + (r - r0) * 0.01;
+          const depth = r - yf, haze = Math.exp(-(base - r) / 7);
+          let k = R.k * lit * (0.9 + 0.12 * vnoise(c * 0.15, r * 0.4)) * (1 - 0.18 * clamp(depth / 12, 0, 1));
+          const col = mixc(sc(R.col, k * (0.8 + 0.2 * clamp(depth / 3, 0, 1))), [80, 66, 82], 0.35 * haze);
+          if (r === r0) {
+            const cov = 1 - (yf - r0);                      // fraction of this cell under the ridge
+            if (cov < 0.2) continue;
+            add(0, c, r, cov < 0.45 ? C['_'] : cov < 0.75 ? C['.'] : C[':'], sc(col, 0.3 + 0.62 * cov), 0, G_HILL, tj);
+            continue;
+          }
+          if (R.k > 0.9 && depth > 2 && hash2(c * 7, r * 3) < 0.018) {
+            add(0, c, r, C['.'], WIN_WARM, 40, G_WIN, tj, T.FAR + 0.8 + hash2(c, r) * 2, 0, hash2(r, c)); continue;
+          }
+          add(0, c, r, C[':'], col, 0, G_HILL, tj);
+        }
+      }
+    }
+  }
+
+  // ---------- The city on the far bank: a continuous band of filled walls, warm windows and small domes ----------
+  function buildCity() {
+    const rnd = mulberry32(1598);
+    const base = rBT + 2;
+    const sp = SHAH.s, lowA = SHAH.kc - 21 * sp / cw, lowB = SHAH.kc + 21 * sp / cw;
+    const tt = (x, y) => T.FAR + 0.4 + clamp(x / cols, 0, 1) * 1.3 + clamp((base - y) / 20, 0, 1) * 0.3 + hash2(x, y) * 0.08;
+    for (const layer of [0, 1]) {
+      for (let c = -8; c < cols + 8;) {
+        const w = 3 + ((rnd() * 6) | 0), mid = c + w / 2;
+        let h = layer === 0 ? Math.round(H * (0.07 + 0.06 * rnd()) / ch) : Math.round(H * (0.04 + 0.04 * rnd()) / ch);
+        if (mid > lowA && mid < lowB) h = Math.min(h, layer ? 2 : 3);
+        h = Math.max(2, h);
+        const top = base - h + 1, tone = 0.85 + 0.3 * rnd();
+        const BASEC = layer ? CITY_NEAR : CITY_FAR;
+        for (let x = c; x < c + w; x++) for (let y = top; y <= base; y++) {
+          const t0 = tt(x, y) + layer * 0.3;
+          const shade = (x - c < w / 2 ? 1.1 : 0.84) * (0.86 + 0.3 * (y - top) / h);
+          if (y === top) { add(0, x, y, C['_'], sc(BASEC, tone * 1.25), 0, G_STATIC, t0); continue; }
+          if ((x - c) % 2 === 1 && (y - top) % 2 === 0 && x < c + w - 1) {
+            const lit = rnd() < (layer ? 0.6 : 0.5);
+            add(0, x, y, layer ? C['n'] : C['#'], rnd() < 0.15 ? WIN_COOL : WIN_WARM, lit ? 70 : 0, G_WIN, t0, lit ? T.FAR + 0.8 + rnd() * 2.6 : 1e9, 0, rnd());
+          } else add(0, x, y, C['#'], sc(BASEC, tone * 0.62 * shade), 0, G_STATIC, t0);
+        }
+        // A small dome on some roofs.
+        if (w >= 5 && rnd() < 0.3 && !(mid > lowA && mid < lowB)) {
+          const dc = Math.round(mid - 0.5), dk = 0.75 + 0.3 * rnd();
+          add(0, dc - 1, top - 1, C['/'], sc(DOMEC, dk), 0, G_STATIC, tt(dc, top) + 0.1);
+          add(0, dc, top - 1, C['#'], sc(DOMEC, dk * 1.1), 0, G_STATIC, tt(dc, top) + 0.1);
+          add(0, dc + 1, top - 1, C['\\'], sc(DOMEC, dk * 0.85), 0, G_STATIC, tt(dc, top) + 0.1);
+          add(0, dc, top - 2, C['.'], sc(DOMEC, dk * 1.2), 0, G_STATIC, tt(dc, top) + 0.15);
+        }
+        c += w + (rnd() < 0.08 ? 1 : 0);
+      }
+    }
+  }
+
+  // ---------- Landmark rasteriser ----------
+  // A landmark is a metric part function part(X, Y) -> material (0 = empty); every cell is sampled 4x4 so the
+  // silhouette follows the true shape: full cells take the material's fill glyph, partial cells an edge glyph.
+  let SU = 0, SV = 0, PID = 0;   // surface coordinates and element id of the last hit
+  const SUB = [0.125, 0.375, 0.625, 0.875], PIDS = new Int16Array(16);
+  const M_WALL = 1, M_WALLW = 2, M_CORN = 3, M_DOME = 4, M_DRUM = 5, M_DRUMW = 6, M_CAL = 7, M_FRAME = 8, M_SPAN = 9,
+        M_CALR = 10, M_NICHE = 11, M_DOOR = 12, M_SH = 13, M_SHB = 14, M_BALC = 15, M_LANT = 16, M_CAP = 17, M_COL = 18, M_TALAR = 19;
+  const curved = m => m === M_DOME || m === M_CAP;
+  function edgeG(cov, mx, my, cur) {
+    const ax = Math.abs(mx), ay = Math.abs(my);
+    if (ax < 0.45 * ay) return my > 0 ? (cov < 0.4 ? C['_'] : C['-']) : C['-'];
+    if (ay < 0.45 * ax) return cur ? (mx > 0 ? C['('] : C[')']) : C['|'];
+    return (mx > 0) === (my > 0) ? C['/'] : C['\\'];
+  }
+  function raster(cx, base, s, xr, ytop, part, emit) {
+    const c0 = Math.floor((cx - xr * s) / cw) - 1, c1 = Math.ceil((cx + xr * s) / cw) + 1;
+    const r0 = Math.max(0, Math.floor((base - ytop * s) / ch) - 1), r1 = Math.round(base / ch) - 1;
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      let cov = 0, mx = 0, my = 0, hit = 0, hp = 0;
+      for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+        const p = part(((c + SUB[a]) * cw - cx) / s, (base - (r + SUB[b]) * ch) / s);
+        PIDS[a * 4 + b] = p ? PID : -1;
+        if (p) { cov++; mx += SUB[a] - 0.5; my += SUB[b] - 0.5; hit = p; hp = PID; }
+      }
+      if (cov < 5) continue;
+      const X = ((c + 0.5) * cw - cx) / s, Y = (base - (r + 0.5) * ch) / s;
+      let pc = part(X, Y), pid = PID;
+      if (!pc) { pc = hit; pid = hp; part(X, Y); }
+      let co = 0, ox = 0, oy = 0;
+      for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) if (PIDS[a * 4 + b] === pid) { co++; ox += SUB[a] - 0.5; oy += SUB[b] - 0.5; }
+      let eg = 0, rim = false;
+      if (cov < 13) eg = edgeG(cov / 16, mx, my, curved(pc));
+      else if (co < 12 && curved(pc)) { eg = edgeG(co / 16, ox, oy, true); rim = true; }
+      emit(c, r, pc, X, Y, eg, rim);
+    }
+  }
+  // Two-centred Persian arch: straight jambs up to the springing line, then two arcs meeting in a point.
+  function inPointed(dx, h, a, rho, hs) {
+    const ax = Math.abs(dx);
+    if (ax >= a || h < 0) return false;
+    if (h <= hs) return true;
+    const q = ax + (rho - a);
+    return q * q + (h - hs) * (h - hs) <= rho * rho;
+  }
+
+  // A lower arch of the bridge with the river risen to its springing: the curve rises from the water and closes to
+  // a slight point, so that the arch and its reflection make one tall lit ellipse.
+  function inLens(dx, h, a, ha) {
+    if (h < 0 || h > ha) return false;
+    const v = h / ha;
+    return Math.abs(dx) < a * Math.min(Math.sqrt(1 - v * v), 2.1 * (1 - v));
+  }
+
+  // ---------- Shah Mosque (metres): portal with its niche, drum, onion dome, four minarets ----------
+  const DOME_Y0 = 30, DOME_R = 12.5, DOME_H = 27, DOME_TOP = DOME_Y0 + DOME_H, PISH = 19, PISH_H = 17.5, MIN_X = 17.8;
+  // Onion profile: swells about 12 % past the drum low down, then curves steadily in and closes in an ogee point.
+  function domeW(Y) {
+    const v = (Y - DOME_Y0) / DOME_H;
+    if (v < 0 || v > 1) return 0;
+    if (v < 0.17) return DOME_R * (1 + 0.12 * Math.sin(v / 0.17 * Math.PI / 2));
+    const u = (v - 0.17) / 0.83;
+    return DOME_R * 1.12 * Math.min(Math.pow(Math.cos(u * Math.PI / 2), 0.72), 2.3 * Math.pow(1 - u, 1.2));
+  }
+  function shahPart(X, Y) {
+    const ax = Math.abs(X);
+    if (Y < 0) return 0;
+    PID = 0;
+    // Portal (pishtaq) in front.
+    if (ax <= PISH && Y <= PISH_H) {
+      PID = 1;
+      if (Y >= PISH_H - 0.9) return M_CORN;
+      if (ax >= PISH - 1.4 || Y >= PISH_H - 2.2) return M_FRAME;
+      if (inPointed(X, Y - 1.5, 8.5, 13.6, 1.0)) return Y < 6 && ax < 3.4 ? M_DOOR : M_NICHE;
+      if (inPointed(X, Y - 1.5, 9.7, 14.8, 1.0)) return M_CALR;
+      return M_SPAN;
+    }
+    // Dome.
+    if (Y >= DOME_Y0) {
+      const w = domeW(Y);
+      if (ax <= w) { SU = X / Math.max(w, 0.01); SV = (Y - DOME_Y0) / DOME_H; PID = 2; return M_DOME; }
+      return 0;
+    }
+    // Drum.
+    if (ax <= DOME_R && Y >= 12) {
+      PID = 3; SU = X / DOME_R; SV = 0;
+      if (Y >= 28.7) return M_CORN;
+      if (Y >= 25.4 && Y < 28.2) return M_CAL;
+      if (Y >= 19.4 && Y < 24.4) return M_DRUMW;
+      return M_DRUM;
+    }
+    // The prayer hall roof line behind the portal.
+    if (ax <= 27 && Y < 12) { PID = 4; return Y >= 11 ? M_CORN : M_WALL; }
+    return 0;
+  }
+  // Floodlit dome shading: lit from below and the front, cool moonlight on the right, dark at the crown.
+  function domeCol(u, v) {
+    const nz = Math.sqrt(Math.max(0, 1 - u * u));
+    const dif = (0.3 + 0.7 * nz) * (1.02 - 0.42 * v) + 0.08 * (1 - v);
+    const k = clamp(dif, 0.16, 0.95);
+    const m = Math.max(0, u) * Math.max(0, u) * (0.3 + 0.7 * v) * 0.5;
+    const c = mixc(NAVY, TQ, k);
+    return [c[0] + 30 * m, c[1] + 40 * m, c[2] + 56 * m];
+  }
+  // Arabesque vines on the dome: two families of waving spirals crossing in an ogee lattice.
+  function vine(u, v) {
+    const ph = Math.asin(clamp(u, -1, 1));
+    const a = Math.sin(7 * ph + 9 * v + 1.3 * Math.sin(14 * v)), b = Math.sin(7 * ph - 9 * v + 1.3 * Math.sin(14 * v + 1.7));
+    return Math.abs(a) < 0.2 || Math.abs(b) < 0.2 ? 1 : a > 0.86 && b > 0.86 ? 2 : 0;
+  }
+  function shahEmitter(L, id, kc, t0, dur) {
+    const Htot = 62;
+    return (c, r, mat, X, Y, eg, rim) => {
+      const y = clamp(Y / Htot, 0, 1), tt = t0 + y * dur * 0.97 + hash2(c + 31 * id, r) * 0.1;
+      const P = (g, col, e, f, u) => add(L, c, r, g, col, e, G_MOSQ, tt, 0, id, y, f, u);
+      const lift = 0.5 + 0.38 * clamp(1 - Y / 40, 0, 1);   // floodlights from below
+      const lattice = (((c - kc) + 2 * r) % 6 + 6) % 6 === 0 || (((c - kc) - 2 * r) % 6 + 6) % 6 === 0;
+      switch (mat) {
+        case M_DOME: {
+          const col = domeCol(SU, SV), vn = vine(SU, SV), uu = Math.asin(clamp(SU, -1, 1)) / 1.571;
+          if (SV < 0.07 && !eg) { P(C['='], sc(CREAM, 0.78), 30, F_TILE, uu); return; }          // inscription band at the dome's foot
+          if (eg) { P(eg, rim ? col : mixc(col, sc(CREAM, 0.6), 0.25), 16, F_DOME | F_EDGE, uu); return; }
+          if (vn) { P(vn === 2 ? C['o'] : C['~'], mixc(col, CREAM, vn === 2 ? 0.75 : 0.55), 24, F_DOME | F_TILE, uu); return; }
+          P(C['#'], col, 14, F_DOME, uu);
+          return;
+        }
+        case M_DRUM: case M_DRUMW: {
+          const nz = Math.sqrt(Math.max(0, 1 - SU * SU)), k = (0.35 + 0.65 * nz) * lift * 1.3;
+          const m4 = (((c - kc) % 4) + 4) % 4;
+          if (mat === M_DRUMW && !eg && (m4 === 1 || m4 === 2)) { P(C['n'], sc(GOLD, 0.62 + 0.3 * nz), 110, F_WIN, SU); return; }
+          P(eg || C['#'], sc(mixc(LAPIS, TQ, 0.35), k), 10, F_TILE, SU);
+          return;
+        }
+        case M_CAL: {
+          const nz = Math.sqrt(Math.max(0, 1 - SU * SU));
+          P(eg || ((c + r) & 1 ? C['~'] : C['^']), sc(CREAM, 0.5 + 0.35 * nz), 30, F_TILE, SU);
+          return;
+        }
+        case M_CORN: P(eg || C['='], sc(mixc(TQ, CREAM, 0.3), lift * 1.1), 26, F_TILE, X / 16); return;
+        case M_FRAME: {
+          P(eg || (lattice ? C['+'] : C['#']), lattice ? sc(CREAM, lift * 1.05) : sc(TQ, lift * 0.95), 16, F_TILE, X / 16);
+          return;
+        }
+        case M_SPAN: {
+          P(eg || (lattice ? C['+'] : C['#']), lattice ? sc(mixc(CREAM, TQ, 0.3), lift) : sc(LAPIS, lift * 1.05), 12, F_TILE, X / 16);
+          return;
+        }
+        case M_CALR: P(eg || C['~'], sc(CREAM, lift * 1.08), 40, F_TILE, X / 16); return;
+        case M_NICHE: {
+          // The muqarnas half-dome glows gold, brightest high up under the floodlights.
+          const k = 0.62 + 0.4 * clamp((Y - 3) / 11, 0, 1);
+          P(eg || ((r & 1) ? C['n'] : C['v']), sc(mixc(NICHE, GOLD, 0.4 * k), k), 120 * k, F_WIN, X / 16);
+          return;
+        }
+        case M_DOOR: P(eg || C['#'], sc([120, 74, 46], 0.7), 30, 0, 0); return;
+        case M_WALL: P(eg || C['#'], sc(BUFF, lift * 0.62), 6, 0, 0); return;
+      }
+    };
+  }
+  // A Persian minaret: tiled shaft (buff brick with blue lattice below, turquoise above), calligraphy band,
+  // a muqarnas balcony, a lit lantern of slender posts and a small pointed cap with a gold finial.
+  function minaretPart(Hm, rad) {
+    const yb0 = Hm - 10.2, yb1 = yb0 + 1.3, yc = Hm - 3.8;
+    return (X, Y) => {
+      const ax = Math.abs(X);
+      if (Y < 0 || Y > Hm) return 0;
+      PID = 0;
+      if (Y >= yc) { const u = (Y - yc) / (Hm - yc), w = rad * 1.25 * Math.min(Math.sqrt(Math.max(0, 1 - u * u)), 2.2 * (1 - u)); SU = X / rad; SV = u; return ax <= w ? M_CAP : 0; }
+      if (Y >= yb1) return ax <= rad * 0.95 ? M_LANT : 0;
+      if (Y >= yb0) return ax <= rad + 1.3 ? M_BALC : 0;
+      if (Y >= yb0 - 1.8) return ax <= rad + 1.3 * (Y - (yb0 - 1.8)) / 1.8 ? M_BALC : 0;
+      if (ax > rad * (1.06 - 0.1 * Y / Hm)) return 0;
+      SU = X / rad;
+      return Y >= yb0 - 5.4 && Y < yb0 - 3.4 ? M_CAL : Y < Hm * 0.45 ? M_SHB : M_SH;
+    };
+  }
+  function minaretEmitter(L, id, kc, t0, dur, Hm, y0, dim) {
+    return (c, r, mat, X, Y, eg) => {
+      const y = clamp((Y + y0) / 60, 0, 1), tt = t0 + y * dur * 0.97 + hash2(c + 7 * id, r) * 0.08;
+      const P = (g, col, e, f) => add(L, c, r, g, sc(col, dim), e, G_MOSQ, tt, 0, id, y, f, SU);
+      const nz = Math.sqrt(Math.max(0, 1 - clamp(SU, -1, 1) ** 2)), dif = 0.55 + 0.5 * nz;
+      const lift = 0.62 + 0.3 * clamp(1 - (Y + y0) / 60, 0, 1);
+      switch (mat) {
+        case M_SHB: {
+          const acc = !eg && (((c + r) % 3) + 3) % 3 === 0;
+          P(eg || (acc ? C['x'] : C['#']), acc ? sc(LAPIS, 1.25 * dif) : sc(BUFF, dif * lift), acc ? 20 : 8, acc ? F_TILE : 0);
+          return;
+        }
+        case M_SH: {
+          const acc = !eg && (((c + 2 * r) % 4) + 4) % 4 === 0;
+          P(eg || (acc ? C['x'] : C['#']), acc ? sc(CREAM, 0.8 * dif) : sc(TQ, dif * lift * 0.95), acc ? 22 : 12, F_TILE);
+          return;
+        }
+        case M_CAL: P(eg || C['~'], sc(CREAM, 0.75 * dif), 30, F_TILE); return;
+        case M_BALC: P(eg || C['='], sc(mixc(BUFF, CREAM, 0.4), 0.95), 40, 0); return;
+        case M_LANT: {
+          if (eg) { P(C['|'], sc(BUFF, 0.85), 20, 0); return; }
+          P(C['n'], GOLD, 150, F_LANT | F_WIN);
+          return;
+        }
+        case M_CAP: P(eg || C['#'], domeCol(clamp(SU / 1.25, -1, 1), SV), 14, F_DOME | F_TILE); return;
+      }
+    };
+  }
+  function finial(L, id, kc, rTop, nn, t0, k0) {
+    for (let k = 0; k < nn; k++) add(L, kc, rTop - k, k === nn - 1 ? C['v'] : k === 1 ? C['o'] : C['|'], sc(ALEM, k0 || 1), k === nn - 1 ? 200 : 120, G_MOSQ, t0, 0, 0, 1, F_TIP);
+  }
+  function minaret(L, id, Xm, Y0, Hm, rad, dim) {
+    const s = SHAH.s, cx = SHAH.cx + Xm * s, base = SHAH.base - Y0 * s;
+    raster(cx, base, s, rad + 2, Hm + 0.5, minaretPart(Hm, rad), minaretEmitter(L, id, SHAH.kc, T.MOSQ + 0.3, T.MOSQ_DUR, Hm, Y0, dim));
+    const kc = Math.floor(cx / cw), top = Math.floor((base - Hm * s) / ch);
+    finial(L, id, kc, top - 1, Math.max(2, Math.round(2.2 * s / ch)), T.MOSQ + T.MOSQ_DUR * 0.9, dim);
+    return { c: kc, top: top - 3 };
+  }
+  function buildShah() {
+    const s = SHAH.s, B = SHAH.back;
+    SHAH.mins = [];
+    // Back pair beside the prayer hall first (the body stands in front of their feet).
+    for (const sg of [-1, 1]) SHAH.mins.push(minaret(1, 0, sg * B, 0, 52, 1.35, 0.84));
+    raster(SHAH.cx, SHAH.base, s, 28, DOME_TOP + 0.5, shahPart, shahEmitter(1, 0, SHAH.kc, T.MOSQ, T.MOSQ_DUR));
+    const domeTop = Math.floor((SHAH.base - DOME_TOP * s) / ch);
+    finial(1, 0, SHAH.kc, domeTop - 1, Math.max(3, Math.round(4.2 * s / ch)), T.MOSQ + T.MOSQ_DUR * 0.95);
+    // Front pair rising from the portal.
+    for (const sg of [-1, 1]) SHAH.mins.push(minaret(1, 0, sg * MIN_X, PISH_H, 38, 1.45, 1));
+    SHAH.domeTop = domeTop - 3;
+  }
+
+  // ---------- Ali Qapu: a tall palace block with a columned talar on top ----------
+  const TAL_X = [-12, -8, -4, 0, 4, 8, 12];
+  function aliPart(X, Y) {
+    const ax = Math.abs(X);
+    if (Y < 0) return 0;
+    PID = 0;
+    if (Y >= 32.4 && Y < 35) return ax <= 15 ? M_CORN : 0;
+    if (Y >= 25.5 && Y < 32.4) {
+      if (ax > 13.6) return 0;
+      for (const tx of TAL_X) if (Math.abs(X - tx) < 0.7) return M_COL;
+      return Y < 26.4 ? M_CORN : M_TALAR;
+    }
+    if (ax <= 13.6 && Y < 25.5) return (Y > 3 && Y < 7.5) || (Y > 10.5 && Y < 15) || (Y > 18 && Y < 22.5) ? M_WALLW : M_WALL;
+    return 0;
+  }
+  function buildAliQapu() {
+    const k = 0.72, s = SHAH.s * k, kc = colU(0.85), cx = (kc + 0.5) * cw, base = SHAH.base;
+    SIDE[1] = { kc, cx, base, s, w: 15, h: 35, L: 0 };
+    raster(cx, base, s, 16, 35.5, aliPart, (c, r, mat, X, Y, eg) => {
+      const y = clamp(Y / 35, 0, 1), tt = T.SIDE + 0.3 + y * T.SIDE_DUR + hash2(c, r) * 0.08;
+      const P = (g, col, e, f) => add(0, c, r, g, col, e, G_MOSQ, tt, 0, 2, y, f, X / 14);
+      const lift = 0.5 + 0.3 * (1 - y), side = X < 0 ? 1.06 : 0.9;
+      if (mat === M_TALAR) P(C[':'], sc(ALI.talar, 0.55 + 0.3 * (Y - 26) / 7), 90, F_LANT);
+      else if (mat === M_COL) P(C['|'], sc(ALI.col, 0.95), 30, 0);
+      else if (mat === M_CORN) P(eg || C['='], sc(ALI.col, lift * 1.1), 20, 0);
+      else if (mat === M_WALLW && !eg && ((c - kc) % 3 + 3) % 3 === 1) P(C['n'], sc(ALI.win, 0.85), 100, F_WIN);
+      else P(eg || C['#'], sc(ALI.wall, lift * side * 0.85), 6, 0);
+    });
+  }
+
+  // ---------- Plane trees along the far bank, just behind the bridge parapet ----------
+  function buildFarTrees() {
+    const sp = SHAH.s, lowA = SHAH.kc - 15 * sp / cw, lowB = SHAH.kc + 15 * sp / cw;
+    for (let c = -8; c < cols + 8; c++) {
+      const low = c > lowA && c < lowB;
+      const hf = (low ? 0.5 : 0.9) + (low ? 0.4 : 1.6) * smooth((vnoise(c * 0.2, 5.5) - 0.25) / 0.6);
+      const yf = rBT + 0.5 - hf;
+      const r0 = Math.floor(yf);
+      for (let r = r0; r <= rBT + 1; r++) {
+        const tj = T.BRIDGE - 0.6 + clamp(c / cols, 0, 1) * 0.8 + hash2(c, r) * 0.15;
+        const d = r - yf;
+        if (r === r0) {
+          const cov = 1 - (yf - r0);
+          if (cov < 0.3) continue;
+          add(1, c, r, cov < 0.6 ? C['.'] : C['%'], sc(LEAF, 0.9), 0, G_STATIC, tj);
+          continue;
+        }
+        const warm = clamp((d - 1) / 3, 0, 1);    // the city's lamps light the undersides
+        const col = mixc(sc(LEAF, 0.85 + 0.3 * vnoise(c * 0.4, r * 0.7)), LEAF_L, 0.45 * warm);
+        if (hash2(c * 5, r * 11) < 0.04 && d > 1) { add(1, c, r, C['.'], LAMP, 60, G_WIN, tj, T.FAR + 1.5 + hash2(c, r) * 2, 0, hash2(r, c)); continue; }
+        add(1, c, r, C['%'], col, 0, G_STATIC, tj);
+      }
+    }
+  }
+
+  // ---------- Si-o-se-pol: 33 pointed arches on piers, a gallery of small arches above, cornice and parapet ----------
+  const B_WALL = 1, B_OPEN = 2, B_GAL = 3, B_CORN = 4, B_PARA = 5, B_PLIN = 6, B_RING = 7, B_SC = 8, B_PANEL = 9;
+  function bMat(xp, h) {
+    if (h < 0 || h > Hb) return 0;
+    const span = NB * BP;
+    if (xp < -2 * cw || xp >= span + 2 * cw) return 0;
+    if (h >= HC1) return B_PARA;
+    if (h >= HC0) return B_CORN;
+    if (xp < 0 || xp >= span) return h < HPL ? B_PLIN : B_WALL;   // abutments
+    const k = Math.floor(xp / BP), lx = xp - (k + 0.5) * BP;
+    if (inLens(lx, h, AP, HAP)) return B_OPEN;
+    if (inLens(lx, h, AP + TR, HAP + TR)) return B_RING;
+    if (h >= HSC0 && h < HSC1) return B_SC;
+    if (h >= HSC1) {
+      for (const gx of [0, -BP / 2, BP / 2]) {
+        const dx = lx - gx;
+        if (Math.abs(dx) > GW + TR * 1.6) continue;
+        if (inPointed(dx, h - HG0, GW, GRHO, HGS - HG0)) return B_GAL;
+        if (h < HGA + TR) return B_PANEL;
+      }
+    }
+    return B_WALL;
+  }
+  function buildBridge() {
+    bay = Math.max(6, Math.floor(cols * 0.985 / NB));
+    BP = bay * cw;
+    b0 = Math.round(cols / 2 - NB * bay / 2); b1 = b0 + NB * bay;
+    AP = BP * 0.36; TR = Math.max(1, cw * 0.45);
+    HPL = 0; HAP = Hb * 0.5;
+    HSC0 = Hb * 0.6; HSC1 = Hb * 0.64;
+    GW = BP * 0.12; GRHO = GW * 1.6; HG0 = Hb * 0.66; HGS = Hb * 0.75; HGA = HGS + 1.48 * GW;
+    HC0 = Hb * 0.86; HC1 = Hb * 0.9;
+    const mid = (NB - 1) / 2;
+    for (let r = rBT - 1; r < hr; r++) for (let c = b0 - 3; c < b1 + 3; c++) {
+      let tot = 0, op = 0, ox = 0, oy = 0, gal = 0, mc = 0;
+      const mcnt = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+      for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+        const m = bMat((c + SUB[a] - b0) * cw, yW - (r + SUB[b]) * ch);
+        if (!m) continue;
+        tot++; mcnt[m]++;
+        if (m === B_OPEN || m === B_GAL) { op++; ox += SUB[a] - 0.5; oy += SUB[b] - 0.5; if (m === B_GAL) gal++; }
+      }
+      if (tot < 5) continue;
+      const xp = (c + 0.5 - b0) * cw, h = yW - (r + 0.5) * ch;
+      const k = clamp(Math.floor(xp / BP), 0, NB - 1), lx = xp - (k + 0.5) * BP, y = clamp(h / Hb, 0, 1);
+      const dm = Math.abs(k - mid) / mid;
+      const t0 = T.BRIDGE + dm * T.BRIDGE_DUR * 0.82 + y * 0.3 + hash2(c, r) * 0.08;
+      const tl = T.ARCHES + dm * T.ARCH_DUR;                  // the lights reach this bay
+      const P = (g, col, e, grp, f) => add(2, c, r, g, col, e, grp, t0, 0, k, y, f, tl);
+      // Lit openings: the lower arches glow gold, brightest up in the vault; the gallery arches warm.
+      if (gal >= 5) { P(C['n'], sc(GALL, 0.82 + 0.15 * y), 110, G_ARCH, F_GAL); continue; }
+      if (op - gal >= 12 || (op - gal >= 5 && h < HPL)) {
+        const hh = clamp(h / HAP, 0, 1), cx = Math.abs(lx) / AP;
+        const col = mixc(sc(ARCHL, 0.8), VAULT, Math.pow(hh, 1.6));
+        P(h < HPL ? C['='] : C['#'], sc(col, 0.84 + 0.16 * cx), 140, G_ARCH, F_OPEN);
+        continue;
+      }
+      if (op - gal >= 4) {
+        // The arch's rim: an edge glyph following the true pointed curve, lit by the opening.
+        const g = edgeG((op - gal) / 16, ox, oy, false);
+        P(g, mixc(sc(BRC, 0.9), VAULT, 0.35 * (op - gal) / 16), 90, G_ARCH, F_OPEN | F_EDGE);
+        continue;
+      }
+      let m = 0, best = 0;
+      for (let q = 1; q < mcnt.length; q++) if (q !== B_OPEN && q !== B_GAL && mcnt[q] > best) { best = mcnt[q]; m = q; }
+      const lift = 0.42 + 0.2 * (1 - y) + 0.05 * (hash2(c, r * 7) - 0.5);
+      const spill = Math.abs(lx) > AP && h < HAP + 3 * ch ? 0.16 * Math.exp(-(Math.abs(lx) - AP) / (0.16 * BP)) : 0;
+      if (tot < 13 && r <= rBT) { P(tot < 9 ? C['_'] : C['='], sc(BRC, 0.88), 20, G_BR, F_EDGE); continue; }
+      switch (m) {
+        case B_PARA: P(C['#'], sc(BRW, 0.6), 10, G_BR, 0); break;
+        case B_CORN: P(C['='], sc(BRC, 0.92), 30, G_BR, 0); break;
+        case B_SC: P(C['='], sc(BRC, 0.78), 20, G_BR, 0); break;
+        case B_RING: P(C['#'], sc(BRC, lift + 0.1 + spill), 24, G_BR, 0); break;
+        case B_PANEL: P(C['#'], sc(BRP, lift * 0.95), 8, G_BR, 0); break;
+        case B_PLIN: P(C['='], sc(PLIN, 0.72 + 0.4 * spill / 0.16), 10, G_BR, 0); break;
+        default: P(C['#'], sc(BRW, lift + spill), 12, G_BR, 0);
+      }
+    }
+  }
+
+  // ---------- Banks beyond the bridge ends: embankment walls, lamps and plane trees ----------
+  function buildBanks() {
+    const wallTop = hr - Math.max(3, Math.round(Hb * 0.7 / ch));
+    const tl = T.ARCHES + T.ARCH_DUR;
+    const segs = [[-8, b0 - 3], [b1 + 3, cols + 8]];
+    for (const [x0, x1] of segs) {
+      if (x1 <= x0) continue;
+      for (let c = x0; c < x1; c++) {
+        const t0 = T.BRIDGE + T.BRIDGE_DUR * 0.85 + hash2(c, 3) * 0.2;
+        for (let r = wallTop; r < hr; r++) {
+          const top = r === wallTop;
+          add(2, c, r, top ? C['='] : C['#'], sc(STONE, top ? 1.25 : 0.82 + 0.2 * hash2(c, r) + 0.15 * (r - wallTop) / 6), top ? 10 : 0, G_STATIC, t0 + (hr - r) * 0.02);
+        }
+        if (((c % 8) + 8) % 8 === 3) {
+          add(2, c, wallTop - 1, C['|'], sc(STONE, 1.4), 0, G_STATIC, t0 + 0.1);
+          add(2, c, wallTop - 2, C['o'], LAMP, 200, G_LAMP, t0 + 0.15, tl);
+        }
+      }
+      // Plane trees: broad, rounded crowns on short trunks, dark against the sky.
+      const tw = Math.max(5, Math.round(H * 0.035 / cw * 2));
+      for (let tc = x0 + 3; tc < x1 - 1; tc += tw + 2) {
+        const crH = Math.round(H * (port ? 0.06 : 0.075) / ch) + ((hash2(tc, 9) * 3) | 0);
+        const base = wallTop - 2, cy = base - crH * 0.55, rx = tw * 0.62, ry = crH * 0.55;
+        const t0 = T.BRIDGE + T.BRIDGE_DUR * 0.9 + hash2(tc, 4) * 0.3;
+        for (let r = Math.floor(cy - ry - 1); r <= base; r++) for (let c = Math.floor(tc - rx - 2); c <= tc + rx + 2; c++) {
+          let cov = 0;
+          for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+            const dx = (c + SUB[a] - tc) / rx, dy = (r + SUB[b] - cy) / ry;
+            const wob = 0.82 + 0.25 * vnoise(Math.atan2(dy, dx) * 2 + tc, 1.3);
+            if (dx * dx + dy * dy < wob * wob) cov++;
+          }
+          if (cov >= 6) {
+            const lit = clamp((r - cy) / ry, 0, 1);
+            const col = mixc(sc(LEAF, 0.8 + 0.3 * vnoise(c * 0.5, r * 0.6)), LEAF_L, 0.5 * lit * lit);
+            add(2, c, r, cov < 11 ? C['.'] : C['%'], col, 0, G_STATIC, t0 + (base - r) * 0.02);
+          } else if (Math.abs(c - tc) < 0.6 && r > cy) add(2, c, r, C['|'], sc([90, 70, 54], 0.9), 0, G_STATIC, t0);
+        }
+      }
+    }
+  }
+
+  // ---------- Cell writing ----------
+  let fadeA = 1;
+  function put(i, r, g, b, k, e) { CR[i] = r; CG[i] = g; CB[i] = b; CK[i] = k; if (e) EMI[i] = Math.min(255, e); }
+  // Structure cell, blended over what is behind it while the loop fades out (no black silhouettes).
+  function putF(i, r, g, b, k, e) {
+    if (fadeA >= 0.999) { put(i, r, g, b, k, e); return; }
+    CR[i] += (r - CR[i]) * fadeA; CG[i] += (g - CG[i]) * fadeA; CB[i] += (b - CB[i]) * fadeA;
+    if (fadeA > 0.25) CK[i] = k;
+    EMI[i] = Math.min(255, Math.max(EMI[i] * (1 - fadeA), (e || 0) * fadeA));
+  }
+  function putRC(c, r, R, G, B, k, e, lay) {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) return;
+    const i = r * cols + c;
+    put(i, R, G, B, k, e); LAY[i] = lay == null ? 3 : lay;
+  }
+  const putC = (c, r, col, b, k, e, lay) => putRC(c, r, col[0] * b, col[1] * b, col[2] * b, k, e, lay);
+  function putXY(x, y, col, b, k, e) {       // sky only (no backing tile, not mirrored)
+    if (x < 0 || y < 0) return;
+    const c = (x / cw) | 0, r = (y / ch) | 0;
+    if (c >= cols || r >= hr - 1) return;
+    putC(c, r, col, b, k, e, 0);
+  }
+
+  // ---------- Scene state ----------
+  const LINGER = 24;   // extra seconds the finished city stays up (one 24 s music loop)
+  let linger = 0;
+  let t = T_START, skyT = 0, frameNo = 0, letters = 0, built = 0, resolving = 0;
+  let chaseT = -99, chaseBay = 16;   // tapped run of light along the arches (free clock)
+  let domeT = -99, aliT = -99;
+  let echoes = [];                   // { bay, t0 }: a tapped arch and the echo hopping outward
+  const ECHO_GAP = 0.36, ECHO_N = 6;
+  const SH = [0, 0, 0];              // per-layer parallax shift in cells: far, mosque, bridge
+
+  const env = (age, rise, decay, life) => age < 0 || age > life ? 0 : age < rise ? age / rise : Math.exp(-(age - rise) / decay);
+  function chaseG(k) {
+    const a = skyT - chaseT;
+    if (a < 0 || a > 5) return 0;
+    const sp = reduced ? 4 : 9, d = Math.abs(k - chaseBay) - a * sp;
+    const head = Math.exp(-((d / 1.3) ** 2)), trail = d < 0 ? 0.22 * Math.exp(d / 6) : 0;
+    return (head + trail) * (1 - smooth((a - 3.4) / 1.6));
+  }
+  function echoG(k) {
+    let g = 0;
+    for (const e of echoes) {
+      const j = Math.abs(k - e.bay);
+      if (j >= ECHO_N) continue;
+      const a = skyT - e.t0 - j * ECHO_GAP;
+      if (a < 0 || a > 3) continue;
+      g += Math.pow(0.72, j) * (a < 0.06 ? a / 0.06 : Math.exp(-(a - 0.06) / 0.55));
+    }
+    return Math.min(1.3, g);
+  }
+
+  // ---------- Sky: deep blue, a warm glow over the city, stars, a small full moon ----------
+  const SKY_TOP = [3, 5, 18], SKY_BOT = [24, 20, 46];
+  function drawSky() {
+    const ox = SH[0];
+    const starA = reduced ? 1 : smooth(skyT / 1.2);
+    for (let r = 0; r < hr; r++) {
+      const f = Math.pow(r / hr, 1.3), y = (r + 0.5) * ch;
+      const glowH = Math.exp(-Math.pow((hr - r) / (hr * 0.22), 2));
+      const bR = SKY_TOP[0] + (SKY_BOT[0] - SKY_TOP[0]) * f + 26 * glowH, bG = SKY_TOP[1] + (SKY_BOT[1] - SKY_TOP[1]) * f + 14 * glowH,
+            bB = SKY_TOP[2] + (SKY_BOT[2] - SKY_TOP[2]) * f + 12 * glowH;
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c, h = HSH[i], x = (c - ox * 0.5 + 0.5) * cw;
+        const cl = noise(x / (Sw * 2.2) + skyT * 0.004, y / (H * 1.3) + 0.2);
+        const v = clamp((cl - 0.36) * 1.9, 0, 1) * (0.3 + 0.7 * f);
+        let R = bR + 8 * v, G = bG + 10 * v, B = bB + 18 * v, e = 0, k = 0;
+        if (r < hr * 0.7 && hash2(c - ox, r) < 0.009) {
+          const tw = reduced ? 0.8 : 0.5 + 0.5 * Math.sin(skyT * (0.6 + (h & 7) * 0.25) + h * 0.7);
+          const s = (0.35 + 0.65 * tw) * (1 - r / hr) * starA;
+          R += 190 * s; G += 196 * s; B += 220 * s; k = h < 40 ? C['+'] : h < 120 ? C['*'] : C['.']; e = s > 0.5 ? 60 * s : 0;
+        }
+        CR[i] = R; CG[i] = G; CB[i] = B; CK[i] = k; EMI[i] = e; LAY[i] = 0;
+      }
+    }
+    // Moon: a full disc whose glyphs follow the sub-sampled coverage of the true circle, peak brightness near 0.62.
+    const mx = moonX + ox * cw, my = moonY;
+    const appear = reduced ? 1 : clamp((t - T.MOON) / 1.1, 0, 1.2);
+    const mA = fadeA;
+    if (mA <= 0.001 || appear <= 0) return;
+    const R2 = moonR * 2.6;
+    const c0 = Math.max(0, Math.floor((mx - R2) / cw)), c1 = Math.min(cols - 1, Math.ceil((mx + R2) / cw));
+    const r0 = Math.max(0, Math.floor((my - R2) / ch)), r1 = Math.min(hr - 1, Math.ceil((my + R2) / ch));
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const i = r * cols + c, dx = ((c + 0.5) * cw - mx) / moonR, dy = ((r + 0.5) * ch - my) / moonR, d = Math.sqrt(dx * dx + dy * dy);
+      if (d > 2.6) continue;
+      let cov = 0;
+      if (d < 1 + 1.2 * Math.max(cw, ch) / moonR) {
+        for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+          const sx = ((c + (a + 0.5) / 4) * cw - mx) / moonR, sy = ((r + (b + 0.5) / 4) * ch - my) / moonR;
+          if (sx * sx + sy * sy <= 1) cov++;
+        }
+        cov /= 16;
+      }
+      if (cov < 0.4) {
+        const g = Math.exp(-Math.max(0, d - 1) * 2.0) * 0.26 * mA * Math.min(1, appear);
+        CR[i] += 40 * g; CG[i] += 40 * g; CB[i] += 36 * g; LAY[i] = 6;
+        continue;
+      }
+      const hv = hash2(i, 31);
+      if (hv > appear) continue;
+      const res = hv > appear - 0.18 && !reduced && appear < 1.15;
+      const mar = noise(dx * 0.18 + 0.31, dy * 0.18 + 0.52);
+      const b = 0.8 + 0.2 * Math.sqrt(Math.max(0, 1 - d * d)) - clamp((mar - 0.52) * 1.4, 0, 0.25);
+      const mix = (R, G, B, k, e) => { CR[i] += (R - CR[i]) * mA; CG[i] += (G - CG[i]) * mA; CB[i] += (B - CB[i]) * mA; if (mA > 0.3) CK[i] = k; EMI[i] = e * mA; };
+      LAY[i] = 6;
+      if (res) { mix(110, 160, 220, G_RES[(hash2(i, (skyT * 18) | 0) * G_RES.length) | 0], 40); continue; }
+      const k = cov < 0.55 ? C['o'] : cov < 0.85 ? C['O'] : mar > 0.66 ? C['0'] : C['@'];
+      const m = 0.62 + 0.38 * cov, bb = b * m;
+      mix(130 * bb, 121 * bb, 98 * bb, k, 40 * bb);
+    }
+  }
+
+  // ---------- Structures: resolve effect, floodlights, arch lights, windows, tap shows ----------
+  function drawStructures() {
+    const gT = reduced ? 0 : skyT;
+    const scrF = (skyT * 20) | 0;
+    let settled = 0;
+    resolving = 0;
+    const domeA = env(skyT - domeT, 0.3, 2.4, 9), aliA = env(skyT - aliT, 0.3, 2.6, 10);
+    const domeAge = skyT - domeT;
+    const chG = new Float32Array(NB), ecG = new Float32Array(NB);
+    for (let k = 0; k < NB; k++) { chG[k] = chaseG(k); ecG[k] = echoG(k); }
+    for (let s = 0; s < nS; s++) {
+      const age = t - sT0[s];
+      if (age < -RES) continue;
+      if (age >= 0) settled++;
+      const lay = sL[s], c = sC[s] + SH[lay];
+      if (c < 0 || c >= cols) continue;
+      const i = sR[s] * cols + c;
+      const grp = sGrp[s];
+      if (age < 0) {
+        resolving++;
+        const q = 1 + age / RES, a = 0.3 + 0.7 * q;
+        putF(i, 110 * a, 180 * a, 240 * a, G_RES[(hash2(s, scrF) * G_RES.length) | 0], 40 * q);
+        LAY[i] = 1 + lay;
+        continue;
+      }
+      let R = sRr[s], G = sGg[s], B = sBb[s], e = sE[s], k = sCh[s];
+      const f = sF[s];
+      switch (grp) {
+        case G_WIN: {
+          let on = t >= sOn[s];
+          if (reduced) on = sOn[s] < 1e8;
+          else if (on && hash2(s, (skyT * 0.25 + sY[s] * 7) | 0) < 0.03) on = false;
+          if (!on) { R = 30 + R * 0.1; G = 32 + G * 0.08; B = 52 + B * 0.1; e = 0; if (k === C['.']) k = 0; }
+          else { const q = reduced ? 1 : clamp((t - sOn[s]) / 0.3, 0, 1); R *= 0.4 + 0.6 * q; G *= 0.4 + 0.6 * q; B *= 0.4 + 0.6 * q; e *= q; }
+          break;
+        }
+        case G_LAMP: {
+          const lk = reduced ? 1 : smooth((t - sOn[s]) / 0.5);
+          const fl = 0.9 + 0.1 * Math.sin(gT * 2.2 + sC[s]);
+          R *= (0.3 + 0.7 * lk) * fl; G *= (0.3 + 0.7 * lk) * fl; B *= (0.35 + 0.65 * lk) * fl; e *= lk;
+          break;
+        }
+        case G_MOSQ: {
+          const id = sX[s], y = sY[s];
+          const fl = reduced ? 9 : t - (FLOODT[id] + y * T.FLOOD_DUR);
+          if (fl < 0) {
+            // Moonlit tile and stone until the floodlights reach this height.
+            const l = 0.3 * R + 0.59 * G + 0.11 * B;
+            R = l * 0.26 + 16; G = l * 0.32 + 22; B = l * 0.44 + 44; e = 0;
+            if (f & F_WIN) { R = 40; G = 44; B = 72; }
+            if (f & F_TIP) { R *= 0.7; G *= 0.7; B *= 0.7; }
+            break;
+          }
+          if (fl < 0.6) { const q = 0.45 * (1 - fl / 0.6); R += (255 - R) * q; G += (245 - G) * q; B += (220 - B) * q; e = Math.max(e, 120 * (1 - fl / 0.6)); }
+          if (f & F_WIN) { const w = 0.9 + 0.1 * Math.sin(gT * 1.7 + sC[s] * 0.9 + sR[s]); R *= w; G *= w; B *= w; }
+          if (f & F_TIP) { const w = 0.92 + 0.08 * Math.sin(gT * 2 + sC[s]); R *= w; G *= w; B *= w; }
+          if (id === 0 && domeA > 0.01 && (f & (F_TILE | F_DOME))) {
+            // Tile shimmer: bright bands sweep up and around the dome in a spiral, the arabesques catching the light.
+            const ph = sU[s] * 5 + y * 14 - domeAge * (reduced ? 2 : 6);
+            const band = Math.pow(Math.max(0, Math.sin(ph)), 6);
+            const g = domeA * (0.2 + 1.1 * band) * (f & F_TILE ? 1 : 0.75);
+            R += (SHIMC[0] - R) * 0.55 * g; G += (SHIMC[1] - G) * 0.55 * g; B += (SHIMC[2] - B) * 0.55 * g;
+            e = Math.min(255, e + 180 * g);
+            if ((f & F_TILE) && band > 0.6 && domeA > 0.3 && !reduced && hash2(s, (skyT * 8) | 0) < 0.5) k = C['*'];
+          } else if (id === 2 && aliA > 0.01 && (f & (F_LANT | F_WIN))) {
+            const g = aliA * (0.75 + 0.25 * Math.sin(gT * 5 + sC[s] * 0.8));
+            R += 90 * g; G += 70 * g; B += 30 * g; e = Math.min(255, e + 140 * g);
+          }
+          break;
+        }
+        case G_BR: case G_ARCH: {
+          const bk = sX[s], tl = t - sU[s];
+          if (!reduced && tl < 0) {
+            if (grp === G_ARCH) { R = 22; G = 22; B = 40; e = 0; if (f & F_EDGE) { R = 60; G = 56; B = 72; } }
+            else { const l = 0.3 * R + 0.59 * G + 0.11 * B; R = l * 0.3 + 14; G = l * 0.32 + 18; B = l * 0.42 + 36; e = 0; }
+            break;
+          }
+          const q = reduced ? 1 : smooth(tl / 0.5);
+          if (q < 1) { R = 22 + (R - 22) * q; G = 22 + (G - 22) * q; B = 40 + (B - 40) * q; e *= q; }
+          if (!reduced && tl < 0.5 && grp === G_ARCH) { const fl = 1 - tl / 0.5; R += (255 - R) * 0.4 * fl; G += (240 - G) * 0.4 * fl; B += (200 - B) * 0.4 * fl; }
+          if (grp === G_ARCH) { const w = 0.94 + 0.06 * Math.sin(gT * 1.3 + bk * 0.9 + sR[s] * 0.2); R *= w; G *= w; B *= w; }
+          const cg = chG[bk] * (grp === G_ARCH ? 1 : 0.35), eg = f & F_OPEN ? ecG[bk] : ecG[bk] * 0.15;
+          if (cg > 0.01) { const a = Math.min(0.85, cg * 0.75); R += (CHASEC[0] - R) * a; G += (CHASEC[1] - G) * a; B += (CHASEC[2] - B) * a; e = Math.min(255, e + 150 * cg); }
+          if (eg > 0.01) { const a = Math.min(0.8, eg * 0.7); R += (255 - R) * a; G += (236 - G) * a; B += (176 - B) * a; e = Math.min(255, e + 170 * eg); }
+          break;
+        }
+      }
+      // Settle flash.
+      if (age < 0.35 && !reduced) { const fl = 1 - age / 0.35; R += (255 - R) * 0.5 * fl; G += (250 - G) * 0.5 * fl; B += (235 - B) * 0.5 * fl; e = Math.max(e, 140 * fl); }
+      putF(i, R, G, B, k, e);
+      LAY[i] = grp === G_HILL ? 7 : 1 + lay;
+    }
+    built = settled;
+  }
+
+  // ---------- Water: the Zayanderud mirrors the bridge so each lit arch closes into an ellipse ----------
+  let rips = [];   // { c, r, t0, amp }
+  const RIP_LIFE = 2.6, RIP_SPEED = reduced ? 7 : 13;
+  function drawWater() {
+    const wDepth = Math.max(1, rows - hr);
+    const settle = reduced ? 1 : smooth((t - T.REFL) / 1.8);
+    const amp = reduced ? 0.8 : 3.0 - 2.2 * settle;
+    const refl = 0.6 + 0.32 * settle;
+    const mx = moonX + SH[0] * cw, M = Math.min(W, H * 0.95);
+    const moonA = (reduced ? 1 : clamp((t - T.MOON - 0.3) / 1.2, 0, 1)) * fadeA;
+    const gT = skyT, nr = rips.length;
+    for (let r = hr; r < rows; r++) {
+      const p = (r - hr) / wDepth, rm = hr - 1 - (r - hr);
+      const fade = refl * Math.pow(Math.max(0, 1 - p / 0.7), 0.75);   // strong at the bridge, gone by ~70 % depth
+      const fu = M * (0.08 + 0.5 * p), vv = r * 0.13 + gT * 0.02;
+      const gw = moonR * (0.8 + 2.6 * p);
+      const calm = 1 - smooth((p - 0.72) / 0.12);                     // the HUD band keeps only a dim texture
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c, x = (c + 0.5) * cw;
+        const rn = noise(x / fu + gT * 0.03 * (r & 1 ? 1 : -1), vv);
+        const mod = 0.7 + 0.6 * rn;
+        let R = (10 + 13 * rn) * (1 - 0.4 * p) * mod, G = (14 + 18 * rn) * (1 - 0.4 * p) * mod, B = (30 + 32 * rn) * (1 - 0.4 * p) * mod;
+        let k = G_WATER[(rn * 7.99) | 0], e = 0;
+        // Tap and drag ripples: rings that bend the mirror and catch the light.
+        let off = 0, hl = 0;
+        for (let q = 0; q < nr; q++) {
+          const Rp = rips[q], ag = gT - Rp.t0, rad = ag * RIP_SPEED, dc = c - Rp.c;
+          if (dc > rad + 6 || dc < -rad - 6) continue;
+          const dr = (r - Rp.r) * 2.1, d = Math.sqrt(dc * dc + dr * dr);
+          const w = Math.exp(-(((d - rad) / 1.8) ** 2)) * Rp.amp * Math.max(0, 1 - ag / RIP_LIFE);
+          off += w * 2.6 * Math.sin(d * 0.9); if (w > hl) hl = w;
+        }
+        if (rm >= 0) {
+          const dx = Math.round((rn - 0.5) * amp * (1 + 0.1 * (r - hr)) + off);
+          const si = rm * cols + clamp(c + dx, 0, cols - 1);
+          const lum = CR[si] * 0.3 + CG[si] * 0.59 + CB[si] * 0.11;
+          if (lum > 30 && LAY[si] !== 0 && LAY[si] !== 6) {
+            // Lit cells throw strong broken columns of their own colour; unlit walls stay faint.
+            const wt = EMI[si] > 80 ? 1.12 : lum > 130 ? 0.62 : lum > 70 ? 0.34 : 0.14;
+            const brk = rn > 0.24 + 0.4 * p ? 1 : 0.4;
+            const s = fade * wt * brk;
+            const q = Math.min(0.9, s);
+            R += (CR[si] * 1.02 - R) * q; G += (CG[si] * 0.98 - G) * q; B += (CB[si] * 0.95 - B) * q;
+            if (s * lum > 40) {
+              k = q > 0.55 ? (FLIP[CK[si]] && dx === 0 ? FLIP[CK[si]] : rn > 0.3 ? C['='] : C['~']) : rn > 0.7 ? C['='] : rn > 0.5 ? C['-'] : C['~'];
+              e = Math.min(140, Math.max(EMI[si], 30) * s * 0.85);
+            }
+          }
+        }
+        // Moon glitter.
+        if (moonA > 0) {
+          const gx = (x + (rn - 0.5) * 3 * cw - mx) / gw, g = Math.exp(-gx * gx) * moonA * 0.55 * (1 - 0.5 * p) * calm;
+          if (g > 0.05 && rn > 0.5) { R += 120 * g; G += 124 * g; B += 140 * g; if (g > 0.25) { k = rn > 0.66 ? C['='] : C['-']; e = Math.max(e, 50 * g); } }
+        }
+        if (hl > 0.3) { const a = Math.min(1, hl) * (0.4 + 0.6 * calm); R += RIP[0] * 0.5 * a; G += RIP[1] * 0.5 * a; B += RIP[2] * 0.5 * a; k = hl > 0.7 ? C['o'] : C['~']; }
+        put(i, R, G, B, k, e); LAY[i] = 4;
+      }
+    }
+  }
+
+  // ---------- Shooting stars ----------
+  let shooters = [];
+  function spawnShooter(x, y, user) {
+    const dir = x > W * 0.5 ? -1 : 1;
+    const sp = (reduced ? 0.35 : 1) * Math.min(W, H) * (0.7 + 0.3 * Math.random());
+    const ang = 0.38 + 0.2 * Math.random();
+    shooters.push({ x: x - dir * Math.cos(ang) * sp * 0.25, y: y - Math.sin(ang) * sp * 0.25, vx: dir * Math.cos(ang) * sp, vy: Math.sin(ang) * sp, age: 0, life: reduced ? 1.8 : 0.9 });
+    music('event', 'shoot', { x: x / W, user: !!user });
+  }
+  function updateShooters(dt) {
+    for (const s of shooters) { s.age += dt; s.x += s.vx * dt; s.y += s.vy * dt; }
+    shooters = shooters.filter(s => s.age < s.life);
+  }
+  function drawShooters() {
+    for (const s of shooters) {
+      const a = 1 - s.age / s.life, sp = Math.hypot(s.vx, s.vy), ux = s.vx / sp, uy = s.vy / sp;
+      const chr = ux * uy > 0 ? C['\\'] : C['/'];
+      for (let k = 11; k >= 0; k--) {
+        const x = s.x - ux * k * cw * 0.9, y = s.y - uy * k * cw * 0.9;
+        if (y >= (rBT - 8) * ch) continue;
+        putXY(x, y, [230, 236, 255], a * (1 - k * 0.07), k === 0 ? C['*'] : k < 4 ? chr : C['.'], 200 * a * (1 - k / 12));
+      }
+    }
+  }
+
+  // ---------- Drawing ----------
+  // Quantise, bucket by colour and draw; fill the backing and glow images.
+  function drawCells() {
+    const bd = bImg.data, ed = eImg.data;
+    counts.fill(0);
+    let nl = 0;
+    for (let i = 0; i < n; i++) {
+      const R = CR[i], G = CG[i], B = CB[i];
+      const r = Math.min(255, R * 1.22 + 6), g = Math.min(255, G * 1.22 + 6), b = Math.min(255, B * 1.22 + 6);
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      keys[i] = key; counts[key]++;
+      if (CK[i]) nl++;
+      const j = i * 4;
+      // Backing tiles only behind built masses; sky and water keep a near-black ground so their glyphs read.
+      const lay = LAY[i], bk = lay === 0 ? 0.1 : lay === 6 ? 0.08 : lay === 4 ? 0.12 : lay === 5 ? 0.12 : lay === 7 ? 0.3 : 0.4;
+      bd[j] = R * bk; bd[j + 1] = G * bk; bd[j + 2] = B * bk; bd[j + 3] = 255;
+      const e = EMI[i];
+      if (e) { const s = e / 255; ed[j] = Math.min(255, R) * s; ed[j + 1] = Math.min(255, G) * s; ed[j + 2] = Math.min(255, B) * s; ed[j + 3] = 255; }
+      else { ed[j] = 0; ed[j + 1] = 0; ed[j + 2] = 0; ed[j + 3] = 0; }
+    }
+    letters = nl;
+    bctx.putImageData(bImg, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(back, 0, 0, cols * cw, rows * ch);
+
+    let acc = 0;
+    for (let c = 0; c < NKEY; c++) { const v = counts[c]; counts[c] = acc; acc += v; }
+    for (let i = 0; i < n; i++) order[counts[keys[i]]++] = i;
+    ctx.textBaseline = 'top';
+    ctx.font = cellFont;
+    let cur = -1;
+    for (let k = 0; k < n; k++) {
+      const i = order[k], ky = keys[i];
+      if (CK[i] === 0) continue;
+      if (ky !== cur) { cur = ky; ctx.fillStyle = colStr(ky); }
+      const row = (i / cols) | 0;
+      ctx.fillText(CH[CK[i]], (i - row * cols) * cw, row * ch);
+    }
+
+    // Bloom from emissive cells, blurred at grid resolution.
+    ectx.putImageData(eImg, 0, 0);
+    gctx.globalCompositeOperation = 'copy';
+    gctx.filter = 'blur(1.3px)';
+    gctx.drawImage(emis, 0, 0);
+    gctx.filter = 'none';
+    hctx.globalCompositeOperation = 'copy';
+    hctx.filter = 'blur(3.5px)';
+    hctx.drawImage(emis, 0, 0);
+    hctx.filter = 'none';
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.55;
+    ctx.drawImage(glow, 0, 0, cols * cw, rows * ch);
+    ctx.globalAlpha = 0.45;
+    ctx.drawImage(halo, 0, 0, cols * cw, rows * ch);
+    ctx.restore();
+  }
+
+  // Title typed out at the bottom in warm gold.
+  // The title belongs to the final (linger) round only: it starts typing 1 s into it.
+  function titleClock() {
+    if (reduced) return t;
+    if (linger <= 0 || t < T.FADE - 0.3) return -1;
+    return T.TITLE + (linger - 1) + Math.max(0, t - (T.FADE - 0.3));
+  }
+  function titleCount(tt) {
+    if (tt < T.TITLE) return 0;
+    if (tt < TB_START) return Math.min(TITLE_A.length, 1 + Math.floor((tt - T.TITLE) / TA_STEP));
+    return TITLE_A.length + Math.min(TITLE_B.length, 1 + Math.floor((tt - TB_START) / TB_STEP));
+  }
+  function drawTitle(alpha) {
+    const tc = titleClock();
+    const nn = titleCount(tc);
+    if (!nn || alpha < 0.01) return;
+    const full = TITLE_A + TITLE_B;
+    const tf = titleF;
+    ctx.save();
+    ctx.font = `700 ${tf}px ${MONO}`;
+    ctx.textBaseline = 'middle';
+    const adv = ctx.measureText('M').width * 1.08;
+    const y = titleY;
+    const x0 = W / 2 - adv * full.length / 2;
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(255,170,50,0.95)';
+    ctx.shadowBlur = tf * 0.45;
+    for (let k = 0; k < nn; k++) {
+      const s = full[k];
+      if (s === ' ') continue;
+      const tk = k < TITLE_A.length ? T.TITLE + k * TA_STEP : TB_START + (k - TITLE_A.length) * TB_STEP;
+      const fresh = reduced ? 0 : clamp(1 - (tc - tk) / 0.25, 0, 1);
+      ctx.fillStyle = fresh > 0 ? `rgb(255,${(204 + 51 * fresh) | 0},${(110 + 145 * fresh) | 0})` : '#ffcc6e';
+      ctx.fillText(s, x0 + k * adv, y);
+    }
+    // Blinking caret while typing and a moment after.
+    const doneT = TB_START + TITLE_B.length * TB_STEP;
+    if (!reduced && tc < doneT + 1.6 && (skyT % 0.8) < 0.45) { ctx.fillStyle = '#ffe9bd'; ctx.fillText('_', x0 + nn * adv, y); }
+    // Small Persian and Chinese line under the title once it is complete.
+    const sub = smooth((tc - doneT - 0.2) / 0.8);
+    if (sub > 0) {
+      ctx.globalAlpha = alpha * sub * 0.85;
+      ctx.shadowBlur = tf * 0.3;
+      ctx.font = `500 ${Math.round(tf * 0.4)}px Inter, "Noto Sans TC", system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffe2a8';
+      ctx.fillText('شب اصفهان  ·  伊斯法罕之夜', W / 2, y + tf * 0.8);
+    }
+    ctx.restore();
+  }
+
+  function render() {
+    ctx.fillStyle = '#05070f';
+    ctx.fillRect(0, 0, W, H);
+    EMI.fill(0);
+    fadeA = reduced ? 1 : Math.min(smooth(t / 0.8 + 0.2), 1 - smooth((t - T.FADE) / T.FADE_DUR));
+    drawSky();
+    drawShooters();
+    drawStructures();
+    drawWater();
+    drawCells();
+    drawTitle(fadeA);
+  }
+
+  // ---------- Loop, HUD, controls ----------
+  let paused = false, last = performance.now();
+  let par = 0, parTo = 0;
+  let frames = 0, fpsT = last, fps = 0, hudT = 0, nextShoot = 6;
+
+  // Hint language: ?lang= wins, then saved site preference, then browser.
+  let pref = null;
+  try { pref = new URLSearchParams(location.search).get('lang'); } catch (e) {}
+  if (!pref) { try { pref = localStorage.getItem('lang'); } catch (e) {} }
+  if (!pref) pref = navigator.language || 'en';
+  const zh = String(pref).toLowerCase().startsWith('zh');
+  document.documentElement.lang = zh ? 'zh-Hant' : 'en';
+
+  function phaseName() {
+    let p = PHASES[0];
+    for (const q of PHASES) if (t >= q[0]) p = q;
+    return zh ? p[2] : p[1];
+  }
+  function updateHud(now) {
+    const tail = paused ? (zh ? '暫停' : 'paused') : `${fps} fps`;
+    const pct = (nS ? (100 * built / nS) : 0).toFixed(1) + '%';
+    hudEl.textContent = W < 640 ? `${phaseName()}  ${pct}  ${tail}`
+      : zh ? `階段 ${phaseName()}  完成 ${pct}  字元 ${letters.toLocaleString('en-US')}  ${tail}`
+           : `phase ${phaseName()}  built ${pct}  letters ${letters.toLocaleString('en-US')}  ${tail}`;
+    hudT = now;
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); // no jumps after a hidden tab
+    last = now;
+    if (needResize) resize();
+    if (!paused) {
+      const t1 = t, tc1 = titleClock(), typed1 = titleCount(tc1);
+      skyT += dt;
+      if (!reduced) {
+        // Linger on the finished city: the scene clock waits just before the fade for one more music loop.
+        if (t < T.FADE - 0.3) linger = 0;
+        if (linger < LINGER && t + dt >= T.FADE - 0.3) { t = Math.max(t, T.FADE - 0.3); linger += dt; } else t += dt;
+        if (t >= T.END) { t = 0; music('restart'); }
+        if (t > 3 && t < T.FADE && skyT > nextShoot) {
+          spawnShooter(W * (0.15 + 0.7 * Math.random()), H * (0.05 + 0.12 * Math.random()));
+          nextShoot = skyT + 8 + Math.random() * 7;
+        }
+      }
+      frameNo++;
+      updateShooters(dt);
+      rips = rips.filter(r => skyT - r.t0 < RIP_LIFE);
+      echoes = echoes.filter(e => skyT - e.t0 < ECHO_N * ECHO_GAP + 3);
+      if (Math.abs(parTo - par) > 0.002) par += (parTo - par) * Math.min(1, dt * 1.6);
+      SH[0] = Math.round(-par * 1); SH[1] = Math.round(-par * 2); SH[2] = Math.round(-par * 3.5);
+      render(); dirty = false; frames++;
+      soundCues(t1, t, typed1, tc1);
+    } else if (dirty) { render(); dirty = false; frames++; }
+    if (now - fpsT >= 500) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; }
+    if (now - hudT >= 250) updateHud(now);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- Sound cues ----------
+  const music = (fn, ...a) => window.AsciiAudio && AsciiAudio[fn](...a);
+  const crossed = (a, b, x) => a < x && x <= b;
+  function soundCues(a, b, typed1, tc1) {
+    if (!window.AsciiAudio || b < a) return;
+    if (crossed(a, b, T.MOON)) music('event', 'moon');
+    if (crossed(a, b, T.FAR)) music('event', 'build', { dur: 1.6, low: 1 });
+    if (crossed(a, b, T.MOSQ)) music('event', 'build', { dur: T.MOSQ_DUR });
+    if (crossed(a, b, T.SIDE)) music('event', 'build', { dur: T.SIDE_DUR });
+    if (crossed(a, b, T.BRIDGE)) music('event', 'build', { dur: T.BRIDGE_DUR, low: 1 });
+    if (resolving > 0) music('event', 'resolve');
+    if (crossed(a, b, T.ARCHES)) music('event', 'archesOn');
+    if (crossed(a, b, T.FLOOD)) music('event', 'flood');
+    const tc = titleClock(), nn = titleCount(tc);
+    if (nn > typed1) music('event', 'type', { space: (TITLE_A + TITLE_B)[nn - 1] === ' ' });
+    if (crossed(tc1, tc, TB_START + TITLE_B.length * TB_STEP + 0.1)) music('event', 'titleDone');
+    if (crossed(a, b, T.FADE)) music('event', 'fade');
+  }
+
+  function togglePause() { paused = !paused; dirty = true; updateHud(performance.now()); music(paused ? 'pause' : 'resume'); }
+  function replay() {
+    t = T_START; linger = 0; shooters = []; rips = []; echoes = [];
+    chaseT = domeT = aliT = -99;
+    paused = false; dirty = true; music('resume'); music('restart');
+  }
+
+  // Hit tests in screen pixels (each landmark lives on its own parallax layer).
+  const isBuilt = t0 => reduced || (t >= t0 && t < T.FADE + T.FADE_DUR * 0.6);
+  // On the bridge: returns -1 if not, else { bay, arch } where arch says the tap is inside a lower arch opening.
+  function bridgeHit(x, y) {
+    if (!isBuilt(T.BRIDGE + T.BRIDGE_DUR * 0.6)) return null;
+    const c = x / cw - SH[2], r = y / ch;
+    if (r < rBT - 1.5 || r > hr + 0.2 || c < b0 - 2 || c > b1 + 2) return null;
+    const xp = (c - b0) * cw, h = yW - y, k = clamp(Math.floor(xp / BP), 0, NB - 1), lx = xp - (k + 0.5) * BP;
+    const arch = Math.abs(lx) <= AP + cw * 0.6 && h <= HAP + ch * 0.4;
+    return { bay: k, arch };
+  }
+  function onShah(x, y) {
+    if (!isBuilt(T.MOSQ + 0.8) || y > (rBT - 0.5) * ch) return false;
+    const s = SHAH.s, X = (x - SH[1] * cw - SHAH.cx) / s, Y = (SHAH.base - y) / s;
+    if (Y < 0) return false;
+    if (Math.abs(X) <= PISH && Y <= DOME_TOP + 5) return true;
+    for (const xm of [MIN_X, SHAH.back]) if (Math.abs(Math.abs(X) - xm) <= 2.6 && Y <= 58) return true;
+    return false;
+  }
+  function onSide(id, x, y) {
+    const g = SIDE[id];
+    if (!g || !isBuilt(T.SIDE + 0.6) || y > (rBT - 0.5) * ch) return false;
+    const X = (x - SH[0] * cw - g.cx) / g.s, Y = (g.base - y) / g.s;
+    return Math.abs(X) <= g.w + 1 && Y >= 0 && Y <= g.h + 3;
+  }
+  function ripple(x, y, amp) {
+    if (rips.length > 10) rips.shift();
+    rips.push({ c: x / cw, r: y / ch, t0: skyT, amp });
+  }
+  function tapAt(x, y) {
+    const bh = bridgeHit(x, y);
+    if (bh && bh.arch) {
+      echoes.push({ bay: bh.bay, t0: skyT });
+      if (echoes.length > 4) echoes.shift();
+      music('event', 'echo', { x: x / W, bay: bh.bay });
+    } else if (bh) {
+      chaseT = skyT; chaseBay = bh.bay;
+      music('event', 'chase', { x: x / W });
+    } else if (onShah(x, y)) {
+      domeT = skyT;
+      music('event', 'shimmer', { x: x / W });
+    } else if (onSide(1, x, y)) {
+      aliT = skyT;
+      music('event', 'talar', { x: x / W });
+    } else if (y > yH) {
+      ripple(x, y, 1.6);
+      music('event', 'splash', { x: x / W });
+    } else spawnShooter(x, Math.min(y, H * 0.22), true);
+    dirty = true;
+  }
+
+  addEventListener('resize', () => { needResize = true; });
+  addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return; // leave Cmd/Ctrl+R alone
+    if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); togglePause(); }
+    else if (e.key === 'r' || e.key === 'R') replay();
+  });
+  // A press only counts as a tap if it moved less than 8 px; moving (or dragging a finger)
+  // shifts the parallax and trails soft ripples across the river.
+  let downX = 0, downY = 0, pressed = false, dragged = false, tapTimer = 0, tapResumed = false, lastRip = 0, ripX = -1e9, ripY = 0;
+  const setPar = e => { if (!reduced) parTo = clamp(e.clientX / W * 2 - 1, -1, 1); };
+  const moveRipple = e => {
+    if (e.clientY <= yH + ch || paused) return;
+    if (skyT - lastRip < 0.15 || Math.hypot(e.clientX - ripX, e.clientY - ripY) < cw * 3) return;
+    lastRip = skyT; ripX = e.clientX; ripY = e.clientY;
+    ripple(e.clientX, e.clientY, 0.6);
+  };
+  canvas.addEventListener('pointerdown', e => {
+    pressed = true; dragged = false; downX = e.clientX; downY = e.clientY;
+    if (e.pointerType !== 'mouse') setPar(e);
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (e.pointerType === 'mouse' || pressed) { setPar(e); moveRipple(e); }
+    if (pressed && Math.hypot(e.clientX - downX, e.clientY - downY) >= 8) dragged = true;
+  });
+  const ptrOff = () => { pressed = false; parTo = 0; };
+  canvas.addEventListener('pointerleave', ptrOff);
+  canvas.addEventListener('pointercancel', ptrOff);
+  canvas.addEventListener('pointerup', e => {
+    const wasTap = pressed && !dragged;
+    pressed = false;
+    if (e.pointerType !== 'mouse') parTo = 0;
+    if (e.button > 0 || !wasTap) return;
+    if (tapTimer) { clearTimeout(tapTimer); tapTimer = 0; if (!tapResumed) togglePause(); return; }
+    tapTimer = setTimeout(() => { tapTimer = 0; }, 280);
+    tapResumed = paused;
+    if (paused) { togglePause(); return; }   // a tap on the paused scene just resumes it
+    tapAt(e.clientX, e.clientY);
+  });
+
+  // Test hook: landmark geometry and tap state.
+  window.__isfahan = {
+    cell: (x, y) => { const i = ((y / ch) | 0) * cols + ((x / cw) | 0); return [CH[CK[i]], LAY[i], CR[i] | 0, CG[i] | 0, CB[i] | 0, EMI[i]].join(' '); },
+    hit: (x, y) => { const b = bridgeHit(x, y); return [b ? (b.arch ? 'arch' + b.bay : 'bridge' + b.bay) : '-', onShah(x, y), onSide(0, x, y), onSide(1, x, y)].join(','); },
+    geo: () => ({ cw, ch, hr, rBT, W, H, bay, b0, b1, BP, AP, HAP, Hb, yW, shah: { cx: SHAH.cx, base: SHAH.base, s: SHAH.s, domeTop: SHAH.domeTop, back: SHAH.back },
+      side: SIDE.map(g => g && { cx: g.cx, base: g.base, s: g.s, w: g.w, h: g.h }) }),
+    state: () => `chase=${(skyT - chaseT).toFixed(1)} dome=${(skyT - domeT).toFixed(1)} ali=${(skyT - aliT).toFixed(1)} echoes=${echoes.length} shooters=${shooters.length} rips=${rips.length} paused=${paused}`
+  };
+
+  // Touch screens have no keyboard, and the full hint would not fit on a phone.
+  const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+  hintEl.textContent = touch || innerWidth < 640 ? (zh ? '點大橋 · 拱門 · 圓頂 · 河面 · 天空 · 雙擊暫停' : 'tap bridge · arches · dome · river · sky')
+                             : (zh ? '點大橋拱燈奔流 · 點拱門聽回聲 · 點圓頂磁磚閃光 · 點河面起漣漪 · 點天空流星 · 雙擊/空白鍵 暫停 · R 重播 · M 音樂'
+                                   : 'click the bridge: arch lights · an arch: echo · dome: tiles shimmer · river: ripples · sky: shooting star · double-click / Space pause · R replay · M music');
+
+  // Score: an original Persian-flavoured instrumental in dastgah Shur on D (D, E-koron, F, G, A, Bb, C; the koron is a
+  // quarter tone flat) in 6/8 at 90 bpm, 12 bars of three beats = one 24 s scene loop (restarted every loop).
+  // Bars 0-1: a breathy ney over a D drone and a soft santur tremolo while the sky and the city appear; bars 2-9: the
+  // tombak's 6/8 pulse (tom, bak, pelang), a tar ostinato, the santur melody with tremolo on long notes and a high ney
+  // counter-line; bars 10-11: the drum drops out and the santur and ney settle back onto D for the fade.
+  if (window.AsciiAudio) AsciiAudio.init({
+    bpm: 90, master: 0.9, reverb: 0.3, reverbTime: 3.2,
+    build(a) {
+      const N = AsciiAudio.notes, F = AsciiAudio.freq, LOOP = 36;
+      // In Shur on D every E is koron (50 cents flat).
+      const hz = note => /^E\d/.test(note) ? F(note) * Math.pow(2, -50 / 1200) : F(note);
+      // Santur: hammered strings in courses of four, slightly detuned, bright attack and a long ring.
+      const santur = (tt, note, dur, vel, pan = -0.15) => {
+        const f = hz(note);
+        a.pluck(tt, f, Math.max(0.5, dur), { type: 'triangle', vel, pan, wet: 0.35 });
+        a.pluck(tt + 0.004, f * 1.003, Math.max(0.4, dur * 0.8), { type: 'sawtooth', vel: vel * 0.32, pan: pan + 0.1, wet: 0.35 });
+        a.pluck(tt + 0.002, f * 2.002, Math.max(0.3, dur * 0.6), { type: 'triangle', vel: vel * 0.18, pan, wet: 0.4 });
+      };
+      // Tar: a nasal plucked lute, lower and drier.
+      const tar = (tt, note, dur, vel, pan = 0.3) => {
+        const f = hz(note);
+        a.pluck(tt, f, Math.max(0.3, dur), { type: 'sawtooth', vel, pan, wet: 0.2 });
+        a.pluck(tt + 0.012, f * 1.002, Math.max(0.2, dur * 0.6), { type: 'square', vel: vel * 0.25, pan: pan - 0.1, wet: 0.2 });
+      };
+      // Ney: a soft sine with delayed vibrato, a faint octave and breath noise.
+      const ney = (tt, note, dur, vel, pan = 0.12) => {
+        const f = hz(note);
+        a.lead(tt, f, dur, { type: 'sine', vel, pan, wet: 0.45, cutoff: 2400 });
+        a.lead(tt, f * 2, dur, { type: 'sine', vel: vel * 0.15, pan, wet: 0.5 });
+        a.noise(tt, { dur: Math.min(dur, 1.6), filter: 'bandpass', freq: f * 2, q: 2.5, attack: Math.min(0.25, dur * 0.4), vel: vel * 0.13, pan, wet: 0.4 });
+      };
+      // Tombak: the deep "tom" in the middle of the head, the dry "bak" at the rim, a light "pelang" snap.
+      const tom = (tt, v) => { a.kick(tt, v); a.noise(tt, { dur: 0.16, filter: 'lowpass', freq: 380, vel: v * 0.45, wet: 0.12 }); };
+      const bak = (tt, v) => { a.noise(tt, { dur: 0.05, filter: 'bandpass', freq: 2900, q: 1.8, attack: 0.002, vel: v, pan: -0.15, wet: 0.15 }); };
+      const pelang = (tt, v) => { a.noise(tt, { dur: 0.025, filter: 'highpass', freq: 6000, vel: v, pan: -0.2, wet: 0.1 }); };
+      const OST = { D: ['D3', 'A3', 'D4', 'A3', 'F3', 'A3'], G: ['G2', 'D3', 'G3', 'D3', 'Bb2', 'D3'], A: ['A2', 'E3', 'A3', 'E3', 'C3', 'E3'],
+        F: ['F2', 'C3', 'F3', 'C3', 'A2', 'C3'], C: ['C3', 'G3', 'C4', 'G3', 'E3', 'G3'] };
+      const ROOT = ['D', 'D', 'D', 'D', 'G', 'A', 'C', 'G', 'A', 'D', 'D', 'D'];
+      a.every(0.5, (tt, s) => {
+        const beat = (s * 0.5) % LOOP, bar = Math.floor(beat / 3), e8 = Math.round((beat % 3) * 2);   // eighth 0..5 of the 6/8 bar
+        const groove = bar >= 2 && bar <= 9;
+        if (e8 === 0 && bar % 2 === 0) a.pad(tt, ['D3', 'A3', 'D4'], a.beats(6), { vel: groove ? 0.18 : 0.26, cutoff: 900, attack: 0.9, release: 1.6 });
+        if (groove) {
+          if (e8 === 0) tom(tt, 0.4);
+          if (e8 === 3) tom(tt, 0.3);
+          if (e8 === 2 || e8 === 5) bak(tt, 0.34);
+          if (e8 === 1 || e8 === 4) pelang(tt, 0.12);
+          if (bar % 2 === 1 && e8 === 4) bak(tt + a.beats(0.25), 0.16);
+          tar(tt, OST[ROOT[bar]][e8], a.beats(0.45), e8 === 0 ? 0.3 : 0.2);
+          if (e8 === 0) a.bass(tt, OST[ROOT[bar]][0].replace(/\d/, m => String(Math.max(1, +m - 1))), a.beats(1.4), { vel: 0.32 });
+        } else if (bar < 2 || bar === 11) {
+          // Soft santur tremolo on the drone while the scene appears and fades.
+          if (e8 % 2 === 0) santur(tt, bar === 11 ? 'D4' : 'A3', a.beats(0.6), 0.12, -0.25);
+          if (e8 === 0) a.bass(tt, 'D2', a.beats(2.8), { vel: 0.24 });
+        } else if (bar === 10 && e8 === 0) a.bass(tt, 'D2', a.beats(5.5), { vel: 0.28 });
+      });
+      a.part(N('r:.5 A4:1.5 G4:.5 F4:.5 | E4:1 F4:.5 E4:.5 D4:1'), (tt, e) => ney(tt, e.note, e.sec * 0.98, 0.5), { length: LOOP, offset: 0 });
+      a.part(N('D4:.5 E4 F4 G4:1 F4:.5 | E4:.5 F4 E4 D4:1.5 | A4:.5 G4 F4 G4:1 A4:.5 | Bb4:.5 A4 G4 A4:1.5 | ' +
+        'C5:.5 Bb4 A4 G4 F4 G4 | A4:1 G4:.5 F4 E4:1 | F4:.5 G4 F4 E4 D4 E4 | F4:.5 E4 D4:2'), (tt, e) => {
+        santur(tt, e.note, e.sec * 1.4, 0.42);
+        // Riz: the santur's tremolo on the long notes.
+        if (e.beats >= 1) for (let k = 1; k < e.beats / 0.25; k++) santur(tt + k * a.beats(0.25), e.note, a.beats(0.3), 0.15 + 0.05 * (k & 1));
+      }, { length: LOOP, offset: 6 });
+      a.part(N('D5:1.5 C5:.5 Bb4 A4 | G4:3 | A4:1 Bb4:.5 A4 G4:1 | F4:1.5 E4:1.5'), (tt, e) => ney(tt, e.note, e.sec * 0.96, 0.3, 0.3), { length: LOOP, offset: 18 });
+      a.part(N('A4:.5 G4 F4 E4 F4 E4 | D4:3'), (tt, e) => santur(tt, e.note, e.sec * 1.5, 0.34), { length: LOOP, offset: 30 });
+      a.part(N('A4:3 | D4:3'), (tt, e) => ney(tt, e.note, e.sec * 0.95, 0.36), { length: LOOP, offset: 30 });
+
+      // Sound effects in sync with the picture.
+      const SHUR = ['D4', 'E4', 'F4', 'G4', 'A4', 'Bb4', 'C5', 'D5', 'E5', 'F5', 'G5', 'A5'];
+      const pan = x => ((x == null ? 0.5 : x) * 2 - 1) * 0.8;
+      a.on('moon', (a, d, t) => a.chime(t, 'A5', 3, { vel: 0.14 }));
+      a.on('build', (a, d, t) => a.sweep(t, d.dur || 2, { from: d.low ? 80 : 140, to: d.low ? 700 : 1500, q: 2.2, attack: (d.dur || 2) * 0.85, vel: 0.22, bus: 'sfx', wet: 0.3 }), { gap: 0.5 });
+      a.on('resolve', (a, d, t) => a.tick(t, { vel: 0.05 }), { gap: 0.13 });
+      a.on('archesOn', (a, d, t) => {
+        // The arch lights running out to both banks: a santur arpeggio up the mode.
+        SHUR.slice(0, 8).forEach((n, i) => santur(t + i * 0.11, n, 1.0, 0.22, -0.5 + i * 0.14));
+      });
+      a.on('flood', (a, d, t) => {
+        a.sweep(t, 1.4, { from: 200, to: 1200, q: 1.4, attack: 1.1, vel: 0.12, bus: 'sfx', wet: 0.5 });
+        a.ding(t + 0.9, 'D6', { vel: 0.15, dur: 2 });
+      }, { gap: 0.3 });
+      a.on('type', (a, d, t) => { if (!d.space) a.tick(t, { vel: 0.16 }); }, { gap: 0.05 });
+      a.on('titleDone', (a, d, t) => a.chime(t, 'D5', 3, { vel: 0.24 }));
+      a.on('fade', (a, d, t) => a.sweep(t, T.FADE_DUR, { from: 3000, to: 300, q: 1.2, attack: 0.8, vel: 0.12, bus: 'sfx', wet: 0.6 }));
+      // Taps.
+      a.on('chase', (a, d, t) => {
+        const p = pan(d.x);
+        SHUR.forEach((n, i) => santur(t + i * 0.07, n, 0.8, 0.2, clamp(p - 0.5 + i * 0.09, -1, 1)));
+        a.sweep(t, 1.6, { from: 400, to: 4000, q: 1.2, attack: 1.2, vel: 0.06, bus: 'sfx', wet: 0.5 });
+      }, { gap: 0.3 });
+      a.on('echo', (a, d, t) => {
+        // One soft santur note under the arch, answered by fading echoes as the light hops along.
+        const p = pan(d.x), n = SHUR[(d.bay * 5) % 8];
+        for (let j = 0; j < ECHO_N; j++) {
+          const v = 0.4 * Math.pow(0.62, j);
+          santur(t + j * ECHO_GAP, n, 1.2, v, clamp(p + (j & 1 ? 0.25 : -0.25) * Math.min(1, j), -1, 1));
+        }
+        ney(t + 0.05, AsciiAudio.transpose(n, 12), 1.4, 0.12, p);
+      }, { gap: 0.25 });
+      a.on('shimmer', (a, d, t) => {
+        const p = pan(d.x);
+        ['A5', 'Bb5', 'C6', 'D6', 'E6', 'F6', 'G6', 'A6'].forEach((n, i) => a.bell(t + i * 0.08, hz(n), 1.4, { vel: 0.12, bus: 'sfx', pan: p + Math.sin(i) * 0.3, wet: 0.55 }));
+        a.sparkle(t + 0.2, { vel: 0.1, pan: p });
+      }, { gap: 0.3 });
+      a.on('talar', (a, d, t) => {
+        const p = pan(d.x);
+        ['D5', 'F5', 'A5', 'D6'].forEach((n, i) => tar(t + i * 0.09, n, 0.6, 0.3, p));
+        a.ding(t + 0.4, 'A6', { vel: 0.08, pan: p });
+      }, { gap: 0.3 });
+      a.on('splash', (a, d, t) => {
+        const p = pan(d.x);
+        a.noise(t, { dur: 0.5, filter: 'bandpass', freq: 900, freqEnd: 300, q: 1.2, attack: 0.01, vel: 0.12, bus: 'sfx', pan: p, wet: 0.4 });
+        a.pop(t + 0.03, { freq: 420, vel: 0.12, pan: p });
+        santur(t + 0.12, 'A5', 0.8, 0.1, p);
+      }, { gap: 0.2 });
+      a.on('shoot', (a, d, t) => { a.whoosh(t, { dur: 0.6, freq: 2000, freqEnd: 6500, q: 1.4, vel: d.user ? 0.12 : 0.06, pan: pan(d.x), wet: 0.5 }); a.ding(t + 0.25, 'D7', { vel: d.user ? 0.08 : 0.04, pan: pan(d.x) }); }, { gap: 0.3 });
+    }
+  });
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
